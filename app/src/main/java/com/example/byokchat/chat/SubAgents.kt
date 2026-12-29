@@ -127,6 +127,27 @@ const val RUN_STEP_RESULTS_MAX_CHARS = 20000
 @Serializable
 data class SubRunToolCall(val name: String, val args: String, val result: String = "")
 
+@Serializable
+data class DirectOrderRecord(
+    val at: Long,
+    val kind: String,
+    val text: String,
+    val pageContent: String? = null,
+    val imagePaths: List<String> = emptyList(),
+    val delivered: Boolean = false,
+)
+
+private val directOrderRecordsSer =
+    ListSerializer(DirectOrderRecord.serializer())
+
+fun encodeDirectOrderRecords(records: List<DirectOrderRecord>): String =
+    Json.encodeToString(directOrderRecordsSer, records)
+
+fun decodeDirectOrderRecords(json: String): List<DirectOrderRecord> =
+    runCatching {
+        Json.decodeFromString(directOrderRecordsSer, json)
+    }.getOrDefault(emptyList())
+
 fun truncateStepResult(text: String, remainingBudget: Int): String =
     text.take(minOf(STEP_RESULT_MAX_CHARS, remainingBudget.coerceAtLeast(0)))
 

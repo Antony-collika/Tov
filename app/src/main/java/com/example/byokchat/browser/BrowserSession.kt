@@ -381,6 +381,19 @@ class BrowserSession(
 
     internal var browserOwnerRunKey: String? = null
 
+    internal val _liveBrowserTask = MutableStateFlow<LiveBrowserTask?>(null)
+
+    val liveBrowserTask: StateFlow<LiveBrowserTask?> =
+        _liveBrowserTask.asStateFlow()
+
+    val takeoverPauseFlow: StateFlow<TakeoverPause?> =
+        _takeoverPause.asStateFlow()
+
+    internal val directOrdersLock = Any()
+
+    internal val directOrdersByRun =
+        mutableMapOf<String, MutableList<DirectBrowserOrder>>()
+
     @Volatile internal var lastTaskEndKind: AgentRunEnd? = null
 
     val operationMutex = Mutex()

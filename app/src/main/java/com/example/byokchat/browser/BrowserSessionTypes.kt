@@ -47,6 +47,8 @@ data class TakeoverPause(
     val runKey: String?,
     val startedAtMs: Long = System.currentTimeMillis(),
     val manualLogin: Boolean = false,
+    val tabId: String? = null,
+    val agentName: String? = null,
 )
 
 enum class BrowserOwnership {

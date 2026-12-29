@@ -2,6 +2,7 @@ package com.example.byokchat.chat
 
 import com.example.byokchat.ai.AiToolCall
 import com.example.byokchat.ai.ToolDef
+import com.example.byokchat.browser.DirectBrowserOrder
 import com.example.byokchat.tools.ParsedTool
 import com.example.byokchat.tools.ToolResultClassification
 
@@ -20,6 +21,11 @@ interface ToolRuntime {
     fun endTurn(turnId: String)
     fun endRun(runKey: String) {}
     suspend fun awaitTakeoverResumed(runKey: String): Long = 0L
+    fun hasDirectOrders(runKey: String): Boolean = false
+    fun drainDirectOrders(runKey: String): List<DirectBrowserOrder> =
+        emptyList()
+    fun finishDirectOrders(runKey: String): List<DirectBrowserOrder> =
+        emptyList()
     fun uidForName(name: String, exposed: List<ParsedTool>? = null): String?
     fun nameForUid(uid: String, exposed: List<ParsedTool>? = null): String?
     suspend fun definitionsForMain(selectedUids: List<String>): List<Pair<String, ToolDef>>

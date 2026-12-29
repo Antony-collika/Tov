@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BlankBrowserHealPolicy
 import com.example.byokchat.browser.BrowserOwnership
@@ -308,6 +309,7 @@ fun BrowserScreen(
     val agentDriving = ownership == BrowserOwnership.AgentDriving
     val agentTabIdState = session.agentTabId.collectAsState()
     val agentTabId by agentTabIdState
+    val liveBrowserTask by session.liveBrowserTask.collectAsState()
     val agentDrivingViewedTab = activeTab?.let { tab ->
         KeyboardLockPolicy.isLocked(ownership, tab.id, agentTabId)
     } ?: false
@@ -774,7 +776,21 @@ fun BrowserScreen(
     fun sendMessage(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        val sourceTabId = activeTabId
         scope.launch {
+            val order = routeDirectBrowserOrder(
+                container = container,
+                tabId = sourceTabId,
+                kind = com.example.byokchat.browser.DirectOrderKind.BRIEF,
+                userText = trimmed,
+                pageUrl = currentUrl,
+            )
+            if (order != null) {
+                resolvedCid = order.conversationId
+                lastSentAt = System.currentTimeMillis()
+                browserToast(context, "Sent to ${order.agentName}.")
+                return@launch
+            }
             val withIdentity = trimmed + "\n\n" +
                 BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode)
             val cid = sendToMain(container, resolvedCid, withIdentity)
@@ -849,6 +865,8 @@ fun BrowserScreen(
                 imagePath = path,
                 url = currentUrl,
                 tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                tabId = activeTabId,
+                kind = com.example.byokchat.browser.DirectOrderKind.SCREENSHOT,
             )
             briefInput = ""
         }
@@ -868,6 +886,7 @@ fun BrowserScreen(
         briefTarget = BriefTarget(
             preview = text, imagePath = null, url = currentUrl,
             tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+            tabId = activeTabId,
         )
         briefInput = ""
     }
@@ -1068,6 +1087,9 @@ fun BrowserScreen(
         messageTextState = messageTextState,
         showBriefSheetState = showBriefSheetState,
         sendMessage = ::sendMessage,
+        recipientName = liveBrowserTask?.let {
+            session.liveTaskForTab(activeTabId)
+        }?.agentName,
     )
     BrowserTabsSheet(
         session = session,

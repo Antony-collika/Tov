@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import com.example.byokchat.chat.decodeDirectOrderRecords
 import com.example.byokchat.chat.decodeSubRunStrings
 import com.example.byokchat.data.SubRunEntity
 
@@ -67,6 +68,32 @@ private fun buildConversation(
                     text = brief,
                 ),
             )
+        }
+        if (!mainInbox) {
+            decodeDirectOrderRecords(run.directOrdersJson)
+                .forEachIndexed { idx, order ->
+                    val text = order.text.ifBlank {
+                        when (order.kind) {
+                            "SCREENSHOT" -> "[Screenshot of the current page]"
+                            else -> order.pageContent.orEmpty()
+                        }
+                    }
+                    if (text.isNotBlank()) {
+                        timed += Timed(
+                            order.at, order++,
+                            SubConversationItem(
+                                "run-${run.id}-direct-$idx",
+                                senderId = "user",
+                                senderName = "You",
+                                toName = run.agentName,
+                                text = if (order.delivered) text
+                                else "$text\n(not delivered — the run " +
+                                    "ended before ${run.agentName} " +
+                                    "could read it)",
+                            ),
+                        )
+                    }
+                }
         }
         decodeSubRunStrings(run.messagesToMainJson).forEachIndexed { idx, text ->
             if (text.isNotBlank()) {

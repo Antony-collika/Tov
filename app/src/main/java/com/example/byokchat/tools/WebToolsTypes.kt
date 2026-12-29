@@ -1,6 +1,7 @@
 package com.example.byokchat.tools
 
 import com.example.byokchat.browser.AutoScreenshotAfterMotionConfig
+import com.example.byokchat.browser.DirectBrowserOrder
 import com.example.byokchat.browser.FieldFillingRule
 import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
@@ -64,9 +65,21 @@ interface BrowserSessionGateway {
         conversationId: String? = null,
         explicitUserTask: Boolean = false,
         taskStartedAtMs: Long = 0L,
+        agentId: String? = null,
+        agentName: String = "Main",
+        turnId: String = "",
+        turnNo: Int = 0,
     ): String? = null
 
     suspend fun awaitTakeoverResumed(runKey: String): Long = 0L
+
+    fun hasDirectOrders(runKey: String): Boolean = false
+
+    fun drainDirectOrders(runKey: String): List<DirectBrowserOrder> =
+        emptyList()
+
+    fun finishDirectOrders(runKey: String): List<DirectBrowserOrder> =
+        emptyList()
 
     fun takeoverPausedSubAgent(): Pair<String, Long>? = null
 

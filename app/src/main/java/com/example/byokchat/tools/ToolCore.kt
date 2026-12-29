@@ -85,6 +85,8 @@ class RunScope(
     val runKey: String,
     val explicitUserTask: Boolean = false,
     val taskStartedAtMs: Long = 0L,
+    val agentName: String = "Main",
+    val turnNo: Int = 0,
 ) : CoroutineContext.Element {
     companion object Key : CoroutineContext.Key<RunScope>
 

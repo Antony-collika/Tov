@@ -1,5 +1,6 @@
 package com.example.byokchat.ui
 
+import com.example.byokchat.browser.DirectOrderKind
 import com.example.byokchat.browser.JsAssets
 import com.example.byokchat.browser.PickedElement
 import org.json.JSONArray
@@ -11,6 +12,8 @@ internal data class BriefTarget(
     val url: String,
     val tabIdentity: String = "",
     val fullContent: Boolean = false,
+    val tabId: String? = null,
+    val kind: DirectOrderKind = DirectOrderKind.BRIEF,
 )
 
 internal val SELECT_INSTALL_JS: String by lazy {

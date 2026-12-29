@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,7 @@ internal fun BoxScope.BrowserBriefSheet(
     messageTextState: MutableState<String>,
     showBriefSheetState: MutableState<Boolean>,
     sendMessage: (String) -> Unit,
+    recipientName: String? = null,
 ) {
     var messageText by messageTextState
     var showBriefSheet by showBriefSheetState
@@ -111,7 +113,14 @@ internal fun BoxScope.BrowserBriefSheet(
                         value = messageText,
                         onValueChange = { messageText = it },
                         placeholder = {
-                            Text("Tell Main what to do with this page")
+                            Text(
+                                if (recipientName != null) {
+                                    "Tell $recipientName what to do " +
+                                        "with this page"
+                                } else {
+                                    "Tell Main what to do with this page"
+                                },
+                            )
                         },
                         minLines = 3,
                         maxLines = 5,
@@ -237,17 +246,27 @@ internal fun BoxScope.BrowserHandbackDialog(
     var showHandback by showHandbackState
     var handbackNote by handbackNoteState
     var handbackState by handbackStateState
+    val pause by session.takeoverPauseFlow
+        .collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
         if (showHandback) {
+            val recipientName = pause?.agentName
+                ?: session.liveBrowserTask.value?.agentName
+                ?: "the agent"
             AlertDialog(
                 onDismissRequest = { showHandback = false },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Hand back to the agent?")
+                        Text("Hand back to $recipientName?")
                         OutlinedTextField(
                             value = handbackNote,
                             onValueChange = { handbackNote = it },
                             placeholder = {
-                                Text("Add a note for Main (optional) — for example, what got in the way")
+                                Text(
+                                    "Tell $recipientName what to do " +
+                                        "(optional) — for example, " +
+                                        "what got in the way",
+                                )
                             },
                             minLines = 2,
                             maxLines = 4,
@@ -258,20 +277,38 @@ internal fun BoxScope.BrowserHandbackDialog(
                 confirmButton = {
                     Button(onClick = {
                         val note = handbackNote.trim()
+                        val pauseAtSend = pause
                         showHandback = false
                         handbackNote = ""
                         scope.launch {
+                            var order: com.example.byokchat.browser
+                                .DirectBrowserOrder? = null
+                            if (note.isNotEmpty()) {
+                                order = routeDirectBrowserOrder(
+                                    container = container,
+                                    tabId = pauseAtSend?.tabId
+                                        ?: session.liveBrowserTask
+                                            .value?.tabId,
+                                    kind = com.example.byokchat.browser
+                                        .DirectOrderKind.HAND_BACK,
+                                    userText = note,
+                                    pageUrl = currentUrl,
+                                    expectedRunKey = pauseAtSend?.runKey,
+                                )
+                            }
                             handbackState = session.handBack()
                             if (note.isNotEmpty()) {
-                                val cid = sendToMain(
-                                    container,
-                                    resolvedCid,
-                                    "Handing the browser back to the agent " +
-                                        "from this page ($currentUrl): $note",
-                                )
-                                if (cid != null) {
-                                    resolvedCid = cid
-                                    lastSentAt = System.currentTimeMillis()
+                                if (order != null) {
+                                    resolvedCid = order.conversationId
+                                    lastSentAt =
+                                        System.currentTimeMillis()
+                                } else {
+                                    browserToast(
+                                        context,
+                                        "Your note was not delivered: " +
+                                            "that browsing task is no " +
+                                            "longer running.",
+                                    )
                                 }
                             }
                         }

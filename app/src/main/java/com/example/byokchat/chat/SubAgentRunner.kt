@@ -12,6 +12,7 @@ import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
+import com.example.byokchat.browser.DirectOrderText
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.data.SubRunEntity
 import com.example.byokchat.data.ProviderConfig
@@ -344,6 +345,14 @@ class SubAgentRunner(
                         error = "Stopped: the agent used all ${agent.roundCap} tool rounds."
                         break
                     }
+                    tools.drainDirectOrders(runKey).forEach { order ->
+                        subMessages += AiMessage(
+                            Role.USER,
+                            text = DirectOrderText.modelText(order),
+                            imagePaths = order.imagePaths,
+                            reasoningEpoch = runReasoningEpoch,
+                        )
+                    }
                     val request = AiRequest(
                         model, system, subMessages.toList(), toolDefs,
                         cfg.maxOutputTokens, settings.metadata.value,
@@ -376,6 +385,25 @@ class SubAgentRunner(
                         timeBudget.addModelSegment(modelSegmentStart, System.currentTimeMillis())
                     }
                     allReasoning.append(reasoning)
+                    if (calls.isEmpty() && rounds < agent.roundCap &&
+                        tools.hasDirectOrders(runKey)
+                    ) {
+                        if (text.isNotBlank() || reasoning.isNotBlank()) {
+                            subMessages += AiMessage(
+                                Role.ASSISTANT, text = text.toString(),
+                                thoughtSignature = textSignature,
+                                reasoningText = reasoning.toString()
+                                    .takeIf { it.isNotBlank() },
+                                reasoningReplay = replayJson,
+                                reasoningProvider = if (
+                                    reasoning.isNotBlank() ||
+                                    replayJson != null
+                                ) reasoningProvider else null,
+                                reasoningEpoch = runReasoningEpoch,
+                            )
+                        }
+                        continue
+                    }
                     if (calls.isEmpty()) {
                         finalText = text.toString()
                         browserNarration?.roundFinished(
@@ -399,8 +427,56 @@ class SubAgentRunner(
                         .map { it.copy(uid = tools.uidForName(it.name, exposed)) }
                     var toolRowWritten = false
                     val screenshotFollowUps = mutableListOf<AiMessage>()
-                    for (call in calls) {
+                    for ((callIndex, call) in calls.withIndex()) {
                         timeBudget.addApprovalWait(tools.awaitTakeoverResumed(runKey))
+                        if (tools.hasDirectOrders(runKey)) {
+                            val remaining = calls.subList(callIndex, calls.size)
+                            if (!toolRowWritten &&
+                                remaining.any { it.name != SEND_TOOL_NAME }
+                            ) {
+                                runCatching {
+                                    writeSubToolCalls(
+                                        conversationId, turnId, turnNo, agent,
+                                        workCalls,
+                                        reasoningText = reasoning.toString()
+                                            .takeIf { it.isNotBlank() },
+                                        reasoningEpoch = runReasoningEpoch,
+                                    )
+                                }
+                                toolRowWritten = true
+                            }
+                            for (skipped in remaining) {
+                                val skippedUid = skipped.uid
+                                    ?: tools.uidForName(skipped.name, exposed)
+                                    ?: skipped.name
+                                val notRun = ToolOutcome(
+                                    skippedUid,
+                                    DirectOrderText.notRunResult(skipped.name),
+                                    false,
+                                )
+                                if (skipped.name != SEND_TOOL_NAME) {
+                                    workCallRecords += SubRunToolCall(
+                                        skipped.name, skipped.argsJson,
+                                        notRun.resultText,
+                                    )
+                                    runCatching {
+                                        writeSubToolResult(
+                                            conversationId, turnId, turnNo,
+                                            skipped, notRun,
+                                            runReasoningEpoch,
+                                        )
+                                    }
+                                }
+                                subMessages += AiMessage(
+                                    Role.TOOL, text = notRun.resultText,
+                                    toolCallId = skipped.id,
+                                    toolName = skipped.name,
+                                    isError = false,
+                                    reasoningEpoch = runReasoningEpoch,
+                                )
+                            }
+                            break
+                        }
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {
@@ -434,6 +510,7 @@ class SubAgentRunner(
                                 } ?: withContext(
                                     CallerScope(agent.id) + RunScope(
                                         runKey, explicitUserTask, taskStartedAtMs,
+                                        agentName = agent.name, turnNo = turnNo,
                                     ),
                                 ) {
                                     tools.execute(call, turnId, exposed, conversationId)
@@ -524,7 +601,7 @@ class SubAgentRunner(
             stopRequested.remove(key)
         }
         val result = withContext(NonCancellable) {
-            finishOrFallback(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, allReasoning.toString(), workCallRecords, interruptedByMain = stopSource == SubStopSource.MAIN, startedBy = startedBy, startedByName = startedByName, reasoningEpoch = runReasoningEpoch)
+            finishOrFallback(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, allReasoning.toString(), workCallRecords, interruptedByMain = stopSource == SubStopSource.MAIN, startedBy = startedBy, startedByName = startedByName, reasoningEpoch = runReasoningEpoch, runKey = runKey)
         }
         stopRequested.remove(key)
         _sessionSubTokens.update { it + (conversationId to (it[conversationId] ?: 0) + result.tokensUsed) }
@@ -688,16 +765,22 @@ class SubAgentRunner(
         startedBy: String = "main",
         startedByName: String = "Main",
         reasoningEpoch: Int = 0,
+        runKey: String = "",
     ): SubRunResult {
+        val directOrders = if (runKey.isBlank()) emptyList()
+        else tools.finishDirectOrders(runKey)
         return try {
-            finish(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, reasoning, workCallRecords, interruptedByMain, startedBy, startedByName, reasoningEpoch)
+            finish(agent, title, brief, conversationId, turnId, turnNo, startedAt, status, error, finalText, rounds, tokensUsed, toolCalls, mainOutbox, sentToUser, reasoning, workCallRecords, interruptedByMain, startedBy, startedByName, reasoningEpoch, directOrders)
         } catch (e: Exception) {
             SubRunResult(
                 agentId = agent.id, agentName = agent.name,
                 brief = fallbackBrief(finalText, sentToUser).ifBlank {
                     "${agent.name} couldn't finish: ${error ?: "unknown error"}"
                 },
-                detailed = "Sub-agent ${agent.name} finished: ${status.name.lowercase()}.",
+                detailed = listOfNotNull(
+                    "Sub-agent ${agent.name} finished: ${status.name.lowercase()}.",
+                    DirectOrderText.wakeSection(agent.name, brief, directOrders),
+                ).joinToString("\n"),
                 status = status, rounds = rounds, tokensUsed = tokensUsed,
                 toolCalls = toolCalls.toList(), startedAt = startedAt,
                 finishedAt = System.currentTimeMillis(), error = error,
@@ -729,6 +812,8 @@ class SubAgentRunner(
         startedBy: String = "main",
         startedByName: String = "Main",
         reasoningEpoch: Int = 0,
+        directOrders: List<com.example.byokchat.browser.DirectBrowserOrder> =
+            emptyList(),
     ): SubRunResult {
         val finishedAt = System.currentTimeMillis()
         val detail = finalText.trim()
@@ -755,6 +840,8 @@ class SubAgentRunner(
         val detailed = buildString {
             appendLine("Sub-agent ${agent.name} finished: ${status.name.lowercase().replace('_', ' ')}.")
             appendLine("Task: $brief")
+            DirectOrderText.wakeSection(agent.name, brief, directOrders)
+                ?.let { appendLine(it) }
             if (toolCalls.isNotEmpty()) appendLine("Tools called: ${toolCalls.joinToString(", ")}")
             appendLine("Rounds: $rounds/${agent.roundCap}, estimated tokens: ~$tokensUsed/${agent.tokenBudget}.")
             if (error != null) appendLine("Note: $error")
@@ -790,6 +877,18 @@ class SubAgentRunner(
                     tokens = tokensUsed,
                     toolCallsJson = encodeSubRunToolCalls(storedCalls),
                     messagesToMainJson = encodeSubRunStrings(mainOutbox),
+                    directOrdersJson = encodeDirectOrderRecords(
+                        directOrders.map { order ->
+                            DirectOrderRecord(
+                                at = order.createdAt,
+                                kind = order.kind.name,
+                                text = order.userText,
+                                pageContent = order.pageContent,
+                                imagePaths = order.imagePaths,
+                                delivered = order.delivered,
+                            )
+                        },
+                    ),
                     fullReport = detailed,
                     reasoning = reasoning,
                     error = error,
@@ -797,6 +896,9 @@ class SubAgentRunner(
                     finishedAt = finishedAt,
                 ),
             )
+        }
+        directOrders.filter { !it.delivered }.forEach { order ->
+            runCatching { writeDirectOrderEvent(db, order, undelivered = true) }
         }
         writeMetaRecord(
             conversationId, agent, brief, status, rounds, tokensUsed, toolCalls,

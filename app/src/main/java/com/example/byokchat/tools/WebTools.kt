@@ -165,6 +165,10 @@ object WebTools {
                         currentConversationId(),
                         currentRunExplicitUserTask(),
                         currentRunTaskStartedAtMs(),
+                        agentId = currentCallerAgentId(),
+                        agentName = currentRunScope()?.agentName ?: "Main",
+                        turnId = currentTurnId() ?: "",
+                        turnNo = currentRunScope()?.turnNo ?: 0,
                     )
                     if (blocked != null) {
                         verificationChain.recordResult(runKey, sentImage = false)

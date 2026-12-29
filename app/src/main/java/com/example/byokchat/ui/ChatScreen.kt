@@ -631,7 +631,27 @@ fun ChatScreen(
                     items(visible, key = { it.id }, contentType = { it.role }) { m ->
                         val cur = matches.getOrNull(currentIdx)
                         val hl = if (searchOpen && query.isNotBlank()) Highlight(query, if (cur?.messageId == m.id) cur.occurrence else -1) else null
-                        if (m.role == "user") {
+                        if (m.role == "event") {
+                            Surface(
+                                color = MaterialTheme.colorScheme
+                                    .surfaceContainerLow,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 24.dp),
+                            ) {
+                                Text(
+                                    m.text,
+                                    style = MaterialTheme.typography
+                                        .bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(
+                                        horizontal = 12.dp,
+                                        vertical = 8.dp,
+                                    ),
+                                )
+                            }
+                        } else if (m.role == "user") {
                             UserMessage(
                                 m, generating, hl, actions,
                                 historyEditingEnabled = historyEditingEnabled,

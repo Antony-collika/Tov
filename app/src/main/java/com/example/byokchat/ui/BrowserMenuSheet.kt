@@ -78,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import com.example.byokchat.R
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.AdBlockingPolicy
@@ -169,6 +171,10 @@ internal fun BoxScope.BrowserMenuOverlay(
     reloadOrStop: () -> Unit,
 ) {
     val taskBrief by taskBriefState
+    val liveBrowserTask by session.liveBrowserTask.collectAsState()
+    val directRecipient = liveBrowserTask?.let {
+        session.liveTaskForTab(activeTab?.id)
+    }?.agentName
     val motionRecording by motionRecordingState
     var pendingRecording by pendingRecordingState
     var browserSettings by browserSettingsState
@@ -770,7 +776,7 @@ internal fun BoxScope.BrowserMenuOverlay(
                                 Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(26.dp))
                             }
                             BrowserMenuCell(
-                                title = "Screenshot to Main",
+                                title = if (directRecipient != null) "Screenshot to $directRecipient" else "Screenshot to Main",
                                 onClick = {
                                     showMenuSheet = false
                                     scope.launch {
@@ -791,6 +797,8 @@ internal fun BoxScope.BrowserMenuOverlay(
                                             tabIdentity = BrowserUiText.briefTabIdentity(
                                                 currentTitle, currentUrl, activeMode,
                                             ),
+                                            tabId = activeTab?.id,
+                                            kind = com.example.byokchat.browser.DirectOrderKind.SCREENSHOT,
                                         )
                                         briefInput = ""
                                     }
@@ -810,7 +818,7 @@ internal fun BoxScope.BrowserMenuOverlay(
                                 Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(26.dp))
                             }
                             BrowserMenuCell(
-                                title = "Brief for Main",
+                                title = if (directRecipient != null) "Brief for $directRecipient" else "Brief for Main",
                                 onClick = {
                                     showMenuSheet = false
                                     scope.launch {
@@ -826,6 +834,7 @@ internal fun BoxScope.BrowserMenuOverlay(
                                         briefTarget = BriefTarget(
                                             preview = preview, imagePath = null, url = currentUrl,
                                             tabIdentity = BrowserUiText.briefTabIdentity(currentTitle, currentUrl, activeMode),
+                                            tabId = activeTab?.id,
                                         )
                                         briefInput = ""
                                     }

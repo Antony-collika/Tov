@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +66,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.lastClosedTab
+import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.tabFavicon
 import com.example.byokchat.browser.closeTabByUser
 import com.example.byokchat.browser.openUserTab
@@ -367,7 +369,12 @@ internal fun BoxScope.BrowserBriefTargetSheet(
     var selecting by selectingState
     var briefTarget by briefTargetState
     var briefInput by briefInputState
+    val liveTask by container.browserSession.liveBrowserTask.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
         briefTarget?.let { target ->
+            val recipient = liveTask?.let {
+                container.browserSession.liveTaskForTab(target.tabId)
+            }?.agentName
             ModalBottomSheet(
                 onDismissRequest = { briefTarget = null },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -392,7 +399,15 @@ internal fun BoxScope.BrowserBriefTargetSheet(
                     OutlinedTextField(
                         value = briefInput,
                         onValueChange = { briefInput = it },
-                        placeholder = { Text("Tell AI to do something with this…") },
+                        placeholder = {
+                            Text(
+                                if (recipient != null) {
+                                    "Tell $recipient what to do with this…"
+                                } else {
+                                    "Tell AI to do something with this…"
+                                },
+                            )
+                        },
                         minLines = 3,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth(),
@@ -404,22 +419,60 @@ internal fun BoxScope.BrowserBriefTargetSheet(
                         TextButton(onClick = { briefTarget = null }) { Text("Back") }
                         Spacer(Modifier.weight(1f))
                         Button(onClick = {
+                            val input = briefInput
                             val text = BrowserUiText.briefMessage(
-                                briefInput, target.preview, target.url, target.tabIdentity,
+                                input, target.preview, target.url, target.tabIdentity,
                                 fullContent = target.fullContent,
                             )
                             val imagePaths = target.imagePath?.let { listOf(it) } ?: emptyList()
                             briefTarget = null
+                            briefInput = ""
                             selecting = false
                             clearSelection()
                             scope.launch {
-                                val cid = sendToMain(container, resolvedCid, text, imagePaths)
-                                if (cid != null) {
-                                    resolvedCid = cid
+                                val order = routeDirectBrowserOrder(
+                                    container = container,
+                                    tabId = target.tabId,
+                                    kind = target.kind,
+                                    userText = input.trim(),
+                                    pageContent = if (
+                                        target.kind ==
+                                        com.example.byokchat.browser
+                                            .DirectOrderKind.SCREENSHOT
+                                    ) {
+                                        null
+                                    } else if (target.fullContent) {
+                                        target.preview
+                                    } else {
+                                        target.preview.trim().take(4000)
+                                    },
+                                    pageUrl = target.url,
+                                    imagePaths = imagePaths,
+                                )
+                                if (order != null) {
+                                    resolvedCid = order.conversationId
                                     lastSentAt = System.currentTimeMillis()
+                                    browserToast(
+                                        context,
+                                        "Sent to ${order.agentName}.",
+                                    )
+                                } else {
+                                    val cid = sendToMain(
+                                        container, resolvedCid, text, imagePaths,
+                                    )
+                                    if (cid != null) {
+                                        resolvedCid = cid
+                                        lastSentAt =
+                                            System.currentTimeMillis()
+                                    }
                                 }
                             }
-                        }) { Text("Send to Main") }
+                        }) {
+                            Text(
+                                if (recipient != null) "Send to $recipient"
+                                else "Send to Main",
+                            )
+                        }
                     }
                 }
             }

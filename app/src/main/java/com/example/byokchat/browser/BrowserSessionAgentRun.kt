@@ -834,6 +834,90 @@ fun BrowserSession.takeoverPausedSubAgent(): Pair<String, Long>? {
     return agentId to pause.startedAtMs
 }
 
+fun BrowserSession.liveTaskForTab(tabId: String?): LiveBrowserTask? {
+    if (tabId == null || _taskBrief.value == null) return null
+    val live = _liveBrowserTask.value ?: return null
+    if (live.tabId != tabId) return null
+    if (browserOwnerRunKey != null && live.runKey != browserOwnerRunKey) {
+        return null
+    }
+    return live
+}
+
+internal fun BrowserSession.syncLiveTaskTab() {
+    val live = _liveBrowserTask.value ?: return
+    if (_taskBrief.value == null) return
+    if (live.tabId != agentTabIdInternal) {
+        _liveBrowserTask.value = live.copy(tabId = agentTabIdInternal)
+    }
+}
+
+fun BrowserSession.enqueueDirectOrder(
+    tabId: String?,
+    kind: DirectOrderKind,
+    userText: String,
+    pageContent: String? = null,
+    pageUrl: String = "",
+    imagePaths: List<String> = emptyList(),
+    expectedRunKey: String? = null,
+): DirectBrowserOrder? {
+    val live = liveTaskForTab(tabId) ?: return null
+    if (expectedRunKey != null && live.runKey != expectedRunKey) return null
+    if (userText.isBlank() && pageContent.isNullOrBlank() &&
+        imagePaths.isEmpty()
+    ) {
+        return null
+    }
+    val order = DirectBrowserOrder(
+        id = java.util.UUID.randomUUID().toString(),
+        runKey = live.runKey,
+        conversationId = live.conversationId,
+        turnId = live.turnId,
+        turnNo = live.turnNo,
+        agentId = live.agentId,
+        agentName = live.agentName,
+        kind = kind,
+        userText = userText,
+        pageContent = pageContent,
+        pageUrl = pageUrl,
+        imagePaths = imagePaths,
+    )
+    synchronized(directOrdersLock) {
+        directOrdersByRun.getOrPut(live.runKey) { mutableListOf() } += order
+    }
+    auditLog.log(
+        sessionId, "direct_order",
+        mapOf("kind" to kind.name, "agent" to live.agentName),
+    )
+    return order
+}
+
+fun BrowserSession.hasDirectOrders(runKey: String): Boolean =
+    synchronized(directOrdersLock) {
+        directOrdersByRun[runKey]?.any { !it.delivered } == true
+    }
+
+fun BrowserSession.drainDirectOrders(
+    runKey: String,
+): List<DirectBrowserOrder> = synchronized(directOrdersLock) {
+    val orders = directOrdersByRun[runKey] ?: return emptyList()
+    val pending = orders.filter { !it.delivered }
+    if (pending.isEmpty()) return emptyList()
+    val deliveredIds = pending.map { it.id }.toSet()
+    for (i in orders.indices) {
+        if (orders[i].id in deliveredIds) {
+            orders[i] = orders[i].copy(delivered = true)
+        }
+    }
+    pending.map { it.copy(delivered = true) }
+}
+
+fun BrowserSession.finishDirectOrders(
+    runKey: String,
+): List<DirectBrowserOrder> = synchronized(directOrdersLock) {
+    directOrdersByRun.remove(runKey)?.toList() ?: emptyList()
+}
+
 internal suspend fun BrowserSession.awaitAgentDriving(): String? {
     var waited = false
     while (true) {
@@ -914,6 +998,10 @@ suspend fun BrowserSession.beginAgentRun(
     conversationId: String? = null,
     explicitUserTask: Boolean = false,
     taskStartedAtMs: Long = 0L,
+    agentId: String? = null,
+    agentName: String = "Main",
+    turnId: String = "",
+    turnNo: Int = 0,
 ): String? {
     val ownerKey = conversationId?.let { "conversation:$it" } ?: runKey
     var waitedForTakeover = false
@@ -1000,12 +1088,28 @@ suspend fun BrowserSession.beginAgentRun(
         stoppedForRunKey = null
         if (wasStopped) startTask("Browsing task")
     }
+    if (runKey != null && conversationId != null) {
+        val previous = _liveBrowserTask.value
+        _liveBrowserTask.value = LiveBrowserTask(
+            runKey = runKey,
+            conversationId = conversationId,
+            turnId = turnId.ifBlank {
+                previous?.takeIf { it.runKey == runKey }?.turnId ?: ""
+            },
+            turnNo = if (turnNo != 0) turnNo
+            else previous?.takeIf { it.runKey == runKey }?.turnNo ?: 0,
+            agentId = agentId,
+            agentName = agentName,
+            tabId = agentTabIdInternal,
+        )
+    }
     return null
 }
 
 fun BrowserSession.reopenAfterStop() {
     if (_ownership.value != BrowserOwnership.Stopped) return
     stoppedForRunKey = null
+    _liveBrowserTask.value = null
     _taskBrief.value = null
     _ownership.value = BrowserOwnership.Paused
     auditLog.log(sessionId, "reopen_after_stop", emptyMap())
@@ -1347,6 +1451,7 @@ suspend fun BrowserSession.startTask(taskBrief: String) {
     ) return
     takeoverActive = false
     takeoverPause = null
+    _liveBrowserTask.value = null
     taskGeneration++
     loginGate?.complete(LoginResolution.Skipped)
     loginGate = null
@@ -1427,6 +1532,7 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
     takeoverPause = null
     browserOwnerKey = null
     browserOwnerRunKey = null
+    _liveBrowserTask.value = null
     _taskBrief.value = null
     stepCounter = 0
     _stepIndex.value = 0
@@ -1464,6 +1570,9 @@ fun BrowserSession.takeOver() {
     takeoverActive = true
     takeoverPause = TakeoverPause(
         existingPause?.runKey ?: browserOwnerRunKey ?: lastAgentRunKey,
+        tabId = agentTab()?.id ?: existingPause?.tabId,
+        agentName = _liveBrowserTask.value?.agentName
+            ?: existingPause?.agentName,
     )
     _takeoverSecondsRemaining.value = TAKEOVER_SECONDS
     _takeoverExpired.value = false

@@ -315,4 +315,55 @@ class AgentLoopBehaviorTest {
         assertEquals("", truncateStepResult(long, -5))
         assertEquals("ngắn", truncateStepResult("ngắn", RUN_STEP_RESULTS_MAX_CHARS))
     }
+
+    @Test
+    fun directOrderEventRowNeverEntersMainContext() {
+        val msgs = plan(
+            listOf(
+                row("u1", 1, "user", "tìm vé rẻ nhất"),
+                row(
+                    "e1", 2, "event",
+                    "You told Webby directly: only direct flights",
+                ),
+                row("a1", 3, "assistant", "đang tìm"),
+            ),
+        )
+        assertEquals(listOf(Role.USER, Role.ASSISTANT), msgs.map { it.role })
+        assertTrue(msgs.none { it.text.contains("only direct flights") })
+    }
+
+    @Test
+    fun mainDirectNoteStaysInSameTurnAfterToolResults() {
+        val calls = listOf(
+            AiToolCall("c1", "web_click", "{}", uid = "web.click"),
+            AiToolCall("c2", "web_click", "{}", uid = "web.click"),
+        )
+        val msgs = plan(
+            listOf(
+                row("u1", 1, "user", "mở trang giá"),
+                row("a1", 2, "assistant", "", toolCalls = calls),
+                row(
+                    "r1", 3, "tool", "clicked", toolCallId = "c1",
+                    toolUid = "web.click", toolName = "web_click",
+                ),
+                row(
+                    "r2", 4, "tool",
+                    com.example.byokchat.browser.DirectOrderText
+                        .notRunResult("web_click"),
+                    toolCallId = "c2", toolUid = "web.click",
+                    toolName = "web_click",
+                ),
+                row("u2", 5, "user", "skip the green button"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                Role.USER, Role.ASSISTANT, Role.TOOL, Role.TOOL, Role.USER,
+            ),
+            msgs.map { it.role },
+        )
+        assertEquals(listOf("c1", "c2"), msgs[1].toolCalls.map { it.id })
+        assertTrue(msgs[3].text.startsWith("Not run:"))
+        assertEquals("skip the green button", msgs[4].text)
+    }
 }

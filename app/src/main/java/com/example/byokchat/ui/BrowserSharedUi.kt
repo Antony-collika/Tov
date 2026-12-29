@@ -28,7 +28,11 @@ import androidx.compose.ui.unit.sp
 import com.example.byokchat.AppContainer
 import com.example.byokchat.R
 import com.example.byokchat.browser.AgentRunEnd
+import com.example.byokchat.browser.DirectBrowserOrder
+import com.example.byokchat.browser.DirectOrderKind
 import com.example.byokchat.browser.TabMode
+import com.example.byokchat.browser.enqueueDirectOrder
+import com.example.byokchat.chat.writeDirectOrderEvent
 import androidx.core.content.FileProvider
 import com.example.byokchat.chat.temporaryTitle
 import com.example.byokchat.container
@@ -181,6 +185,29 @@ internal suspend fun sendToMain(
     }
     container.engine.start(cid, turnId)
     return cid
+}
+
+internal suspend fun routeDirectBrowserOrder(
+    container: AppContainer,
+    tabId: String?,
+    kind: DirectOrderKind,
+    userText: String,
+    pageContent: String? = null,
+    pageUrl: String = "",
+    imagePaths: List<String> = emptyList(),
+    expectedRunKey: String? = null,
+): DirectBrowserOrder? {
+    val order = container.browserSession.enqueueDirectOrder(
+        tabId = tabId,
+        kind = kind,
+        userText = userText,
+        pageContent = pageContent,
+        pageUrl = pageUrl,
+        imagePaths = imagePaths,
+        expectedRunKey = expectedRunKey,
+    ) ?: return null
+    runCatching { writeDirectOrderEvent(container.db, order) }
+    return order
 }
 
 internal fun formatTypingSpeed(value: Double): String =

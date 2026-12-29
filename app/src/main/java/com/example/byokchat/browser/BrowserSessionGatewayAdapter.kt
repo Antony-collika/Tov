@@ -216,12 +216,28 @@ class BrowserSessionGatewayAdapter(
         conversationId: String?,
         explicitUserTask: Boolean,
         taskStartedAtMs: Long,
+        agentId: String?,
+        agentName: String,
+        turnId: String,
+        turnNo: Int,
     ): String? = session.beginAgentRun(
         runKey, conversationId, explicitUserTask, taskStartedAtMs,
+        agentId, agentName, turnId, turnNo,
     )
 
     override suspend fun awaitTakeoverResumed(runKey: String): Long =
         session.awaitTakeoverResumed(runKey)
+
+    override fun hasDirectOrders(runKey: String): Boolean =
+        session.hasDirectOrders(runKey)
+
+    override fun drainDirectOrders(
+        runKey: String,
+    ): List<DirectBrowserOrder> = session.drainDirectOrders(runKey)
+
+    override fun finishDirectOrders(
+        runKey: String,
+    ): List<DirectBrowserOrder> = session.finishDirectOrders(runKey)
 
     override fun takeoverPausedSubAgent(): Pair<String, Long>? =
         session.takeoverPausedSubAgent()

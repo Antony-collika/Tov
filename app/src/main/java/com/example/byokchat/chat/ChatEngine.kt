@@ -23,6 +23,7 @@ import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
+import com.example.byokchat.browser.DirectOrderText
 import com.example.byokchat.util.ModelTimeBudget
 import com.example.byokchat.tools.RunScope
 import com.example.byokchat.tools.WorkspaceFs
@@ -92,6 +93,15 @@ class ChatEngine(
             try {
                 run(conversationId, turnId, repair, wakeText, wakeTurnNo)
             } finally {
+                withContext(NonCancellable) {
+                    tools.finishDirectOrders("main:$turnId")
+                        .filter { !it.delivered }
+                        .forEach { order ->
+                            runCatching {
+                                writeDirectOrderEvent(db, order, undelivered = true)
+                            }
+                        }
+                }
                 if (!userStoppedTurns.remove(turnId)) {
                     runCatching { onTurnEnded?.invoke(turnId, AgentRunEnd.NORMAL) }
                 }
@@ -231,6 +241,9 @@ class ChatEngine(
         val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, System.currentTimeMillis())
         while (true) {
             timeBudget.addApprovalWait(tools.awaitTakeoverResumed("main:$turnId"))
+            writeDirectOrderUserRows(
+                msgDao, conversationId, turnId, turnNo, runReasoningEpoch,
+            )
             val conv = db.conversations().get(conversationId) ?: return
             val assistantId = UUID.randomUUID().toString()
             val base = MessageEntity(
@@ -412,6 +425,12 @@ class ChatEngine(
             }
             if (persistError != null) error = persistError
             cancelled?.let { throw it }
+            if (error == null && calls.isEmpty() &&
+                rounds < settings.maxToolRounds.value &&
+                tools.hasDirectOrders("main:$turnId")
+            ) {
+                continue
+            }
             if (error != null || calls.isEmpty()) {
                 if (jobs[conversationId] === myJob) {
                     browserNarration?.roundFinished(
@@ -485,7 +504,27 @@ class ChatEngine(
                 exportHistoryInBackground(conversationId, turnNo)
                 return
             }
-            for (call in calls) {
+            for ((callIndex, call) in calls.withIndex()) {
+                timeBudget.addApprovalWait(
+                    tools.awaitTakeoverResumed("main:$turnId"),
+                )
+                if (tools.hasDirectOrders("main:$turnId")) {
+                    for (skipped in calls.subList(callIndex, calls.size)) {
+                        val skippedUid = skipped.uid
+                            ?: tools.uidForName(skipped.name, exposed)
+                            ?: skipped.name
+                        recordToolResult(
+                            msgDao, conversationId, turnId, turnNo, skipped,
+                            ToolOutcome(
+                                skippedUid,
+                                DirectOrderText.notRunResult(skipped.name),
+                                false,
+                            ),
+                            runReasoningEpoch,
+                        )
+                    }
+                    break
+                }
                 val toolUid = call.uid ?: tools.uidForName(call.name, exposed) ?: call.name
                 browserNarration?.toolStarting(conversationId)
                 val outcome = try {
@@ -497,6 +536,8 @@ class ChatEngine(
                             "main:$turnId",
                             explicitUserTask = wakeText == null,
                             taskStartedAtMs = taskStartedAtMs,
+                            agentName = "Main",
+                            turnNo = turnNo,
                         ),
                     ) {
                         tools.execute(call, turnId, exposed, conversationId)
@@ -515,6 +556,31 @@ class ChatEngine(
                 timeBudget.addApprovalWait(outcome.approvalWaitMs)
                 recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, runReasoningEpoch)
             }
+        }
+    }
+
+    private suspend fun writeDirectOrderUserRows(
+        msgDao: MessageDao,
+        conversationId: String,
+        turnId: String,
+        turnNo: Int,
+        reasoningEpoch: Int,
+    ) {
+        tools.drainDirectOrders("main:$turnId").forEach { order ->
+            msgDao.upsert(
+                MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    conversationId = conversationId,
+                    turnId = turnId,
+                    turnNo = turnNo,
+                    seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
+                    role = "user",
+                    text = DirectOrderText.modelText(order),
+                    imagePaths = encodeImages(order.imagePaths),
+                    createdAt = System.currentTimeMillis(),
+                    reasoningEpoch = reasoningEpoch,
+                ),
+            )
         }
     }
 

@@ -1,5 +1,7 @@
 package com.example.byokchat.ui
 
+import com.example.byokchat.chat.DirectOrderRecord
+import com.example.byokchat.chat.encodeDirectOrderRecords
 import com.example.byokchat.chat.encodeSubRunStrings
 import com.example.byokchat.data.SubRunEntity
 import org.junit.Assert.assertEquals
@@ -15,12 +17,14 @@ class SubConversationTest {
         brief: String = "Find cheerful morning music.",
         title: String = "Find music",
         outbox: List<String> = emptyList(),
+        directOrders: List<DirectOrderRecord> = emptyList(),
         report: String = "Sub-agent Monica finished: done.\nTask: Find cheerful morning music.\nRounds: 2/10, estimated tokens: ~100/32000.\n\nFound it: Mùa xuân đầu tiên.",
     ) = SubRunEntity(
         id = id, conversationId = "conv-1", turnNo = turnNo, agent = agent, agentName = agentName,
         startedBy = startedBy, startedByName = startedByName,
         title = title, brief = brief, status = "done", rounds = 2, tokens = 100,
         toolCallsJson = "[]", messagesToMainJson = encodeSubRunStrings(outbox),
+        directOrdersJson = encodeDirectOrderRecords(directOrders),
         fullReport = report, reasoning = "", startedAt = startedAt, finishedAt = finishedAt,
     )
 
@@ -195,4 +199,32 @@ class SubConversationTest {
         assertEquals("Main", row.startedByName)
     }
 
+    @Test
+    fun directUserOrdersShowInSubConversationInTimeOrder() {
+        val items = buildSubConversation(
+            runs = listOf(
+                run(
+                    id = 1, turnNo = 1, startedAt = 1000, finishedAt = 3000,
+                    directOrders = listOf(
+                        DirectOrderRecord(
+                            at = 2000, kind = "HAND_BACK",
+                            text = "skip the green button",
+                            delivered = true,
+                        ),
+                        DirectOrderRecord(
+                            at = 2500, kind = "BRIEF",
+                            text = "too late", delivered = false,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf("main", "user", "user", "monica"),
+            items.map { it.senderId },
+        )
+        assertEquals("skip the green button", items[1].text)
+        assertEquals("You", items[1].senderName)
+        assertTrue(items[2].text.contains("not delivered"))
+    }
 }

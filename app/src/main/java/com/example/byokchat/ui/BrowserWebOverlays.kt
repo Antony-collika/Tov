@@ -414,6 +414,8 @@ internal fun BoxScope.BrowserWebOverlays(
                                     currentTitle, currentUrl, activeMode,
                                 ),
                                 fullContent = true,
+                                tabId = activeTabId,
+                                kind = com.example.byokchat.browser.DirectOrderKind.ELEMENT_PICKER,
                             )
                             briefInput = ""
                         },
@@ -437,6 +439,8 @@ internal fun BoxScope.BrowserWebOverlays(
                                     ),
                                     imagePath = null, url = url,
                                     tabIdentity = identity,
+                                    tabId = activeTabId,
+                                    kind = com.example.byokchat.browser.DirectOrderKind.ELEMENT_PICKER,
                                 )
                                 briefInput = ""
                             }

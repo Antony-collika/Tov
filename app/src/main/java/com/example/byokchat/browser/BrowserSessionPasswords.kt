@@ -245,6 +245,8 @@ fun BrowserSession.beginManualLogin() {
         takeoverPause = TakeoverPause(
             browserOwnerRunKey ?: lastAgentRunKey,
             manualLogin = true,
+            tabId = agentTab()?.id,
+            agentName = _liveBrowserTask.value?.agentName,
         )
     }
     _ownership.value = BrowserOwnership.UserDriving

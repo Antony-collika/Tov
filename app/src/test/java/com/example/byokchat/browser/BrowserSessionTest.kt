@@ -1934,4 +1934,102 @@ class BrowserSessionTest {
         assertTrue(fakeDriver.evaluated.none { it.contains("__tovAutoRunDone") })
         assertTrue(session.earlyAutoRunRegistrations(TabMode.USER).isEmpty())
     }
+
+    @Test
+    fun `direct order goes only to the live run on its current tab`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun(
+            "sub:web:run-1", "chat-a",
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 3,
+        )
+        session.navigate("https://example.com")
+        val liveTab = session.liveBrowserTask.value!!.tabId
+        assertNotNull(liveTab)
+        assertEquals("Webby", session.liveBrowserTask.value!!.agentName)
+        assertEquals(3, session.liveBrowserTask.value!!.turnNo)
+
+        val otherTab = session.tabs.value.first { it.id != liveTab }.id
+        assertNull(
+            session.enqueueDirectOrder(
+                otherTab, DirectOrderKind.BRIEF, "wrong tab",
+            ),
+        )
+        assertNull(
+            session.enqueueDirectOrder(
+                liveTab, DirectOrderKind.HAND_BACK, "wrong run",
+                expectedRunKey = "sub:web:run-2",
+            ),
+        )
+        val order = session.enqueueDirectOrder(
+            liveTab, DirectOrderKind.HAND_BACK, "skip the green button",
+            expectedRunKey = "sub:web:run-1",
+        )
+        assertNotNull(order)
+        assertTrue(session.hasDirectOrders("sub:web:run-1"))
+        assertFalse(session.hasDirectOrders("sub:web:run-2"))
+        assertTrue(session.drainDirectOrders("sub:web:run-2").isEmpty())
+        val drained = session.drainDirectOrders("sub:web:run-1")
+        assertEquals(1, drained.size)
+        assertEquals("skip the green button", drained[0].userText)
+        assertTrue(drained[0].delivered)
+        assertTrue(session.drainDirectOrders("sub:web:run-1").isEmpty())
+        val history = session.finishDirectOrders("sub:web:run-1")
+        assertEquals(1, history.size)
+        assertTrue(session.finishDirectOrders("sub:web:run-1").isEmpty())
+    }
+
+    @Test
+    fun `direct order needs a live task and empty note queues nothing`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.navigate("https://example.com")
+        val tabId = session.tabs.value.first { it.isAgentActive }.id
+        assertNull(
+            session.enqueueDirectOrder(
+                tabId, DirectOrderKind.BRIEF, "no live run",
+            ),
+        )
+        session.beginAgentRun(
+            "main:turn-9", "chat-a",
+            agentName = "Main", turnId = "turn-9", turnNo = 1,
+        )
+        session.navigate("https://example.com")
+        val liveTab = session.liveBrowserTask.value!!.tabId
+        assertNull(
+            session.enqueueDirectOrder(
+                liveTab, DirectOrderKind.HAND_BACK, "   ",
+            ),
+        )
+        assertFalse(session.hasDirectOrders("main:turn-9"))
+    }
+
+    @Test
+    fun `takeover pause records tab and agent name at takeover`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun(
+            "sub:web:run-1", "chat-a",
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 2,
+        )
+        session.navigate("https://example.com")
+        val liveTab = session.liveBrowserTask.value!!.tabId
+        session.takeOver()
+        val pause = session.takeoverPauseFlow.value!!
+        assertEquals("sub:web:run-1", pause.runKey)
+        assertEquals(liveTab, pause.tabId)
+        assertEquals("Webby", pause.agentName)
+        val order = session.enqueueDirectOrder(
+            pause.tabId, DirectOrderKind.HAND_BACK, "use the other site",
+            expectedRunKey = pause.runKey,
+        )
+        assertNotNull(order)
+        session.handBack()
+        assertEquals(
+            listOf("use the other site"),
+            session.drainDirectOrders("sub:web:run-1").map { it.userText },
+        )
+    }
 }

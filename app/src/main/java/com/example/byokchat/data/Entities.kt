@@ -144,6 +144,8 @@ data class SubRunEntity(
     val tokens: Int,
     val toolCallsJson: String,
     val messagesToMainJson: String,
+    @ColumnInfo(defaultValue = "'[]'")
+    val directOrdersJson: String = "[]",
     val fullReport: String,
     val reasoning: String,
     val error: String? = null,

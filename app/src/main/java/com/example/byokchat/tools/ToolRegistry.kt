@@ -230,10 +230,26 @@ class ToolRegistry(
         activityStatus.clearHeldForTurn(turnId)
     }
 
-    override fun endRun(runKey: String) = confirmations.endRun(runKey)
+    override fun endRun(runKey: String) {
+        confirmations.endRun(runKey)
+        browserDeps?.session?.finishDirectOrders(runKey)
+    }
 
     override suspend fun awaitTakeoverResumed(runKey: String): Long =
         browserDeps?.session?.awaitTakeoverResumed(runKey) ?: 0L
+
+    override fun hasDirectOrders(runKey: String): Boolean =
+        browserDeps?.session?.hasDirectOrders(runKey) ?: false
+
+    override fun drainDirectOrders(
+        runKey: String,
+    ): List<com.example.byokchat.browser.DirectBrowserOrder> =
+        browserDeps?.session?.drainDirectOrders(runKey) ?: emptyList()
+
+    override fun finishDirectOrders(
+        runKey: String,
+    ): List<com.example.byokchat.browser.DirectBrowserOrder> =
+        browserDeps?.session?.finishDirectOrders(runKey) ?: emptyList()
 
     override suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
         val tracker = ApprovalWaitTracker(currentCoroutineContext()[ApprovalWaitTracker])
