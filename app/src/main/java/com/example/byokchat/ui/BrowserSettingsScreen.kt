@@ -42,11 +42,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.AppContainer
+import com.example.byokchat.browser.sitePermissionProfiles
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.downloadFolder
-import com.example.byokchat.browser.downloadGrantEntries
-import com.example.byokchat.browser.downloadGrants
 import com.example.byokchat.browser.SearchEngine
 import com.example.byokchat.browser.GrantExpiry
 import com.example.byokchat.browser.AdBlockManager
@@ -64,25 +63,16 @@ import java.io.ByteArrayOutputStream
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import com.example.byokchat.browser.agentUseGrantEntries
-import com.example.byokchat.browser.approvedHosts
 import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.currentSiteHost
 import com.example.byokchat.browser.ensureFilterListsReady
 import com.example.byokchat.browser.fieldFillingRules
-import com.example.byokchat.browser.fillGrantEntries
-import com.example.byokchat.browser.fillGrants
 import com.example.byokchat.browser.knownHosts
 import com.example.byokchat.browser.popupAllowGrantEntries
 import com.example.byokchat.browser.popupAllowSites
 import com.example.byokchat.browser.saveBrowserSettings
-import com.example.byokchat.browser.sendGrantEntries
-import com.example.byokchat.browser.sendGrants
 import com.example.byokchat.browser.sharedCacheBytes
 import com.example.byokchat.browser.strictWhitelistHosts
-import com.example.byokchat.browser.subdomainOptIns
-import com.example.byokchat.browser.uploadGrantEntries
-import com.example.byokchat.browser.uploadGrants
 import com.example.byokchat.browser.siteDataSites
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -126,15 +116,9 @@ internal fun BrowserSettingsOverlay(
             val agentSettingsFolder = remember(libraryTick, downloadFolderTick) {
                 session.downloadFolder(DownloadOwner.AGENT)
             }
-            val downloadGrants = remember(libraryTick) { session.downloadGrants() }
-            val grantHosts = downloadGrants.first
-                .map { it.removePrefix("www.") }.toSortedSet()
-            val approved = remember(libraryTick) { session.approvedHosts().sorted() }
-            val subdomainHosts = remember(libraryTick) { session.subdomainOptIns() }
-            val whitelistTextState = remember { mutableStateOf("") }
-            var whitelistText by whitelistTextState
-            val whitelistResultState = remember { mutableStateOf<String?>(null) }
-            var whitelistResult by whitelistResultState
+            val siteProfileCount = remember(libraryTick) {
+                session.sitePermissionProfiles().size
+            }
             val sitePermissions = remember(libraryTick) {
                 session.store?.sitePermissions().orEmpty()
             }
@@ -268,38 +252,6 @@ internal fun BrowserSettingsOverlay(
                     }
                 }
             }
-            fun expiryLabels(entries: List<TimedGrant>): Map<String, String> {
-                val now = System.currentTimeMillis()
-                return entries.filter { it.grantedAt > 0 }
-                    .flatMap { entry ->
-                        val label = GrantExpiry.expiryLabel(entry.grantedAt, now)
-                        listOf(entry.host to label, "www.${entry.host}" to label)
-                    }.toMap()
-            }
-            val agentUseExpiry = remember(libraryTick) {
-                expiryLabels(session.agentUseGrantEntries())
-            }
-            val fillExpiry = remember(libraryTick) {
-                expiryLabels(session.fillGrantEntries())
-            }
-            val sendExpiry = remember(libraryTick) {
-                expiryLabels(session.sendGrantEntries())
-            }
-            val downloadExpiry = remember(libraryTick) {
-                expiryLabels(session.downloadGrantEntries())
-            }
-            val fillGrants = remember(libraryTick) { session.fillGrants() }
-            val fillGrantHosts = fillGrants.first
-                .map { it.removePrefix("www.") }.toSortedSet()
-            val sendGrants = remember(libraryTick) { session.sendGrants() }
-            val sendGrantHosts = sendGrants.first
-                .map { it.removePrefix("www.") }.toSortedSet()
-            val uploadGrants = remember(libraryTick) { session.uploadGrants() }
-            val uploadGrantHosts = uploadGrants.first
-                .map { it.removePrefix("www.") }.toSortedSet()
-            val uploadExpiry = remember(libraryTick) {
-                expiryLabels(session.uploadGrantEntries())
-            }
             val fieldFillingRules = remember(libraryTick) {
                 session.fieldFillingRules()
             }
@@ -376,12 +328,6 @@ internal fun BrowserSettingsOverlay(
                                                         if (draft.typingSimulationEnabled) {
                                                             "x${formatTypingSpeed(draft.autoTypingGapSpeedMultiplier)}" +
                                                                 " / x${formatTypingSpeed(draft.autoTypingHesitationSpeedMultiplier)}"
-                                                        } else {
-                                                            "Off"
-                                                        }
-                                                    BrowserSettingsPage.AGENT_ACTION_CHECKER ->
-                                                        if (draft.actionCheckerEnabled) {
-                                                            "On"
                                                         } else {
                                                             "Off"
                                                         }
@@ -618,62 +564,16 @@ internal fun BrowserSettingsOverlay(
                                 BrowserAgentPermissionsSettingsPage(
                                     settingsPageState = settingsPageState,
                                     draftState = draftState,
+                                    saveSettings = ::saveSettings,
                                     savedScriptCount = savedScriptCount,
-                                    grantHosts = grantHosts,
-                                    approved = approved,
-                                    fillGrantHosts = fillGrantHosts,
-                                    sendGrantHosts = sendGrantHosts,
-                                    uploadGrantHosts = uploadGrantHosts,
+                                    siteProfileCount = siteProfileCount,
                                     fieldFillingRules = fieldFillingRules,
                                 )
                             }
-                            BrowserSettingsPage.AGENT_USE_SITES -> {
-                                BrowserAgentUseSitesSettingsPage(
-                                    context = context,
-                                    session = session,
-                                    clipboard = clipboard,
-                                    libraryTickState = libraryTickState,
-                                    approved = approved,
-                                    subdomainHosts = subdomainHosts,
-                                    whitelistTextState = whitelistTextState,
-                                    whitelistResultState = whitelistResultState,
-                                    agentUseExpiry = agentUseExpiry,
-                                )
-                            }
-                            BrowserSettingsPage.AGENT_FILL_SITES -> {
-                                BrowserAgentFillSitesSettingsPage(
+                            BrowserSettingsPage.AGENT_SITES -> {
+                                BrowserAgentSitesSettingsPage(
                                     session = session,
                                     libraryTickState = libraryTickState,
-                                    fillExpiry = fillExpiry,
-                                    fillGrants = fillGrants,
-                                    fillGrantHosts = fillGrantHosts,
-                                )
-                            }
-                            BrowserSettingsPage.AGENT_SEND_SITES -> {
-                                BrowserAgentSendSitesSettingsPage(
-                                    session = session,
-                                    libraryTickState = libraryTickState,
-                                    sendExpiry = sendExpiry,
-                                    sendGrants = sendGrants,
-                                    sendGrantHosts = sendGrantHosts,
-                                )
-                            }
-                            BrowserSettingsPage.AGENT_DOWNLOAD_SITES -> {
-                                BrowserAgentDownloadSitesSettingsPage(
-                                    session = session,
-                                    libraryTickState = libraryTickState,
-                                    downloadGrants = downloadGrants,
-                                    grantHosts = grantHosts,
-                                    downloadExpiry = downloadExpiry,
-                                )
-                            }
-                            BrowserSettingsPage.AGENT_UPLOAD_SITES -> {
-                                BrowserAgentUploadSitesSettingsPage(
-                                    session = session,
-                                    libraryTickState = libraryTickState,
-                                    uploadGrants = uploadGrants,
-                                    uploadGrantHosts = uploadGrantHosts,
-                                    uploadExpiry = uploadExpiry,
                                 )
                             }
                             BrowserSettingsPage.AGENT_FIELD_RULES -> {
@@ -682,9 +582,6 @@ internal fun BrowserSettingsOverlay(
                                     libraryTickState = libraryTickState,
                                     fieldFillingRules = fieldFillingRules,
                                 )
-                            }
-                            BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS -> {
-                                BrowserAgentSensitiveActionsSettingsPage()
                             }
                             BrowserSettingsPage.AGENT_DOWNLOADS -> {
                                 BrowserAgentDownloadsSettingsPage(
@@ -702,12 +599,6 @@ internal fun BrowserSettingsOverlay(
                             }
                             BrowserSettingsPage.AGENT_EFFICIENCY -> {
                                 BrowserAgentEfficiencySettingsPage(
-                                    draftState = draftState,
-                                    saveSettings = ::saveSettings,
-                                )
-                            }
-                            BrowserSettingsPage.AGENT_ACTION_CHECKER -> {
-                                BrowserAgentActionCheckerSettingsPage(
                                     draftState = draftState,
                                     saveSettings = ::saveSettings,
                                 )

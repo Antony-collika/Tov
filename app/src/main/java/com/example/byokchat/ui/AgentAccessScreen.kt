@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.browser.FieldFillingRule
 import com.example.byokchat.browser.FieldFillingRules
 import com.example.byokchat.browser.FieldRuleAction
-import com.example.byokchat.browser.SensitiveActions
 import com.example.byokchat.ui.theme.TovShapes
 
 @Composable
@@ -143,17 +142,6 @@ fun FieldFillingRulesCard(
                     Text("Delete")
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun SensitiveActionsCard() {
-    AgentAccessCard {
-        SettingsRow("Always ask", "On") {}
-        SensitiveActions.LABELS.forEach { label ->
-            SettingsRowDivider()
-            SettingsRow(label, "Ask every time") {}
         }
     }
 }

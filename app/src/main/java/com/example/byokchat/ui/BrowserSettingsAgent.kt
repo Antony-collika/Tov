@@ -157,35 +157,6 @@ internal fun ColumnScope.BrowserAgentEfficiencySettingsPage(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun ColumnScope.BrowserAgentActionCheckerSettingsPage(
-    draftState: MutableState<BrowserSettings>,
-    saveSettings: (BrowserSettings) -> Unit,
-) {
-    var draft by draftState
-    SectionTitle("Action checker")
-    BrowserSettingsCard {
-        BrowserToggleRow(
-            title = "Check unclear actions with AI",
-            description = "Unclear actions are judged " +
-                "ordinary, ask, or block. The checker " +
-                "never grants rights.",
-            checked = draft.actionCheckerEnabled,
-        ) { enabled ->
-            saveSettings(
-                draft.copy(
-                    actionCheckerEnabled = enabled,
-                ),
-            )
-        }
-        BrowserSettingsFootnote(
-            "Checker verdicts are written to " +
-                "the agent log.",
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
 internal fun ColumnScope.BrowserAgentLogSettingsPage(
     session: com.example.byokchat.browser.BrowserSession,
 ) {

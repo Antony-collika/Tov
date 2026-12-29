@@ -1,53 +1,50 @@
 package com.example.byokchat.ui
 
-import android.content.Context
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadOwner
-import com.example.byokchat.browser.downloadGrants
-import com.example.byokchat.browser.revokeDownloadGrant
 import com.example.byokchat.browser.ScriptScopeLevel
-import java.util.UUID
-import androidx.compose.runtime.MutableState
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import com.example.byokchat.browser.SiteMode
+import com.example.byokchat.browser.SiteModeChoice
+import com.example.byokchat.browser.SiteModeTable
 import com.example.byokchat.browser.deleteFieldFillingRule
-import com.example.byokchat.browser.exportApprovedHosts
-import com.example.byokchat.browser.importApprovedHosts
-import com.example.byokchat.browser.revokeFillGrant
-import com.example.byokchat.browser.revokeHostApproval
-import com.example.byokchat.browser.revokeSendGrant
-import com.example.byokchat.browser.revokeUploadGrant
+import com.example.byokchat.browser.revokeSitePermissionProfile
 import com.example.byokchat.browser.saveFieldFillingRule
+import com.example.byokchat.browser.sitePermissionProfiles
+import com.example.byokchat.browser.updateSitePermissionProfile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
     settingsPageState: MutableState<BrowserSettingsPage>,
     draftState: MutableState<BrowserSettings>,
+    saveSettings: (BrowserSettings) -> Unit,
     savedScriptCount: Int,
-    grantHosts: Set<String>,
-    approved: List<String>,
-    fillGrantHosts: Set<String>,
-    sendGrantHosts: Set<String>,
-    uploadGrantHosts: Set<String>,
+    siteProfileCount: Int,
     fieldFillingRules: List<com.example.byokchat.browser.FieldFillingRule>,
 ) {
     var settingsPage by settingsPageState
@@ -59,223 +56,252 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
                 SettingsRow(
                     page.title,
                     when (page) {
-                        BrowserSettingsPage.AGENT_USE_SITES ->
-                            "${approved.size}"
-                        BrowserSettingsPage.AGENT_FILL_SITES ->
-                            "${fillGrantHosts.size}"
-                        BrowserSettingsPage.AGENT_SEND_SITES ->
-                            "${sendGrantHosts.size}"
-                        BrowserSettingsPage.AGENT_DOWNLOAD_SITES ->
-                            "${grantHosts.size}"
-                        BrowserSettingsPage.AGENT_UPLOAD_SITES ->
-                            "${uploadGrantHosts.size}"
+                        BrowserSettingsPage.AGENT_SITES ->
+                            "$siteProfileCount"
                         BrowserSettingsPage.AGENT_FIELD_RULES ->
                             "${fieldFillingRules.size}"
-                        BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS ->
-                            "Always ask"
                         BrowserSettingsPage.SAVED_SCRIPTS ->
                             when (savedScriptCount) {
                                 0 -> "None yet"
                                 1 -> "1 saved"
                                 else -> "$savedScriptCount saved"
                             }
-                        BrowserSettingsPage.AGENT_ACTION_CHECKER ->
-                            if (draft.actionCheckerEnabled) {
-                                "On"
-                            } else {
-                                "Off"
-                            }
                         else -> ""
                     },
                 ) { settingsPage = page }
             }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun ColumnScope.BrowserAgentUseSitesSettingsPage(
-    context: Context,
-    session: com.example.byokchat.browser.BrowserSession,
-    clipboard: androidx.compose.ui.platform.ClipboardManager,
-    libraryTickState: MutableState<Int>,
-    approved: List<String>,
-    subdomainHosts: Set<String>,
-    whitelistTextState: MutableState<String>,
-    whitelistResultState: MutableState<String?>,
-    agentUseExpiry: Map<String, String>,
-) {
-    var libraryTick by libraryTickState
-    var whitelistText by whitelistTextState
-    var whitelistResult by whitelistResultState
-    AgentSiteListCard(
-        footnote = "The agent may use these sites without asking. " +
-            "Always allow lasts 90 days, then you are " +
-            "asked again. Remove a site to be asked again.",
-        emptyText = "No sites approved yet.",
-        hosts = approved,
-        subdomainHosts = subdomainHosts,
-        onRemove = { host ->
-            session.revokeHostApproval(host)
-            libraryTick++
-        },
-        expiryByHost = agentUseExpiry,
-    )
     BrowserSettingsCard {
         Column(
             Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "Paste a list of sites, one per line. Start a line with *. to include subdomains.",
+                "Default mode for new sites",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            SiteModeCards(
+                selectedMode = draft.defaultSiteMode,
+                customLevels = null,
+                onSelect = { mode ->
+                    draft = draft.copy(defaultSiteMode = mode)
+                    saveSettings(draft)
+                },
+            )
+            Text(
+                "This site permission lasts",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(30, 60, 90).forEach { days ->
+                    val selected =
+                        draft.sitePermissionDurationDays == days
+                    TextButton(
+                        onClick = {
+                            draft = draft.copy(
+                                sitePermissionDurationDays = days,
+                            )
+                            saveSettings(draft)
+                        },
+                    ) {
+                        Text(
+                            "$days days",
+                            fontWeight = if (selected) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Normal
+                            },
+                        )
+                    }
+                }
+            }
+            Text(
+                "Changing the duration applies to new grants " +
+                    "and to a site the next time you save its " +
+                    "permissions. Sites already granted keep " +
+                    "their current expiry. Payment, deletion " +
+                    "and transfer always ask. Password, " +
+                    "one-time-code and card fields stay locked.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedTextField(
-                value = whitelistText,
-                onValueChange = { whitelistText = it },
-                placeholder = { Text("example.com\n*.wikipedia.org") },
-                minLines = 3,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val result = session.importApprovedHosts(whitelistText)
-                        whitelistResult = buildString {
-                            append("Added ${result.imported.size} site(s).")
-                            if (result.invalid.isNotEmpty()) {
-                                append("\nCould not read these lines:\n")
-                                append(result.invalid.joinToString("\n"))
-                            }
-                        }
-                        if (result.invalid.isEmpty()) whitelistText = ""
-                        libraryTick++
-                    },
-                    enabled = whitelistText.isNotBlank(),
-                ) { Text("Import list") }
-                OutlinedButton(onClick = {
-                    whitelistText = session.exportApprovedHosts()
-                    whitelistResult = null
-                }) { Text("Show current list") }
-                OutlinedButton(onClick = {
-                    clipboard.setText(AnnotatedString(session.exportApprovedHosts()))
-                    browserToast(context, "Site list copied")
-                }) { Text("Copy list") }
-            }
-            whitelistResult?.let { result ->
-                Text(result, style = MaterialTheme.typography.bodySmall)
-            }
+            PermissionColorLegend()
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun ColumnScope.BrowserAgentFillSitesSettingsPage(
+internal fun ColumnScope.BrowserAgentSitesSettingsPage(
     session: com.example.byokchat.browser.BrowserSession,
     libraryTickState: MutableState<Int>,
-    fillExpiry: Map<String, String>,
-    fillGrants: Pair<Set<String>, Set<String>>,
-    fillGrantHosts: Set<String>,
 ) {
     var libraryTick by libraryTickState
-    AgentSiteListCard(
-        footnote = "Fields on these sites fill without asking, " +
-            "unless a field filling rule says ask or never. " +
-            "Password, one-time-code, payment and identity " +
-            "fields stay locked; submitting asks separately.",
-        emptyText = "No fill sites approved yet. The agent asks before " +
-            "filling.",
-        hosts = fillGrantHosts,
-        subdomainHosts = fillGrants.second,
-        onRemove = { host ->
-            session.revokeFillGrant(host)
-            libraryTick++
-        },
-        expiryByHost = fillExpiry,
-    )
+    val profiles = remember(libraryTick) {
+        session.sitePermissionProfiles()
+    }
+    var openHost by remember { mutableStateOf<String?>(null) }
+    if (profiles.isEmpty()) {
+        BrowserSettingsCard {
+            Text(
+                "No sites yet. When the agent first opens a " +
+                    "site, you choose its mode there.",
+                Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+    profiles.forEach { profile ->
+        val open = openHost == profile.host
+        val choiceState = rememberSiteModeChoiceState(
+            key = profile.host + profile.updatedAt,
+            initialMode = profile.mode,
+            initialCustomLevels = profile.customLevels,
+            initialIncludeSubdomains = profile.includeSubdomains,
+        )
+        BrowserSettingsCard {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            openHost = if (open) {
+                                null
+                            } else {
+                                profile.host
+                            }
+                        },
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            profile.host,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            profile.mode.label +
+                                if (profile.includeSubdomains) {
+                                    " · subdomains allowed"
+                                } else {
+                                    " · this host only"
+                                } +
+                                " · until " +
+                                SimpleDateFormat(
+                                    "d MMM yyyy", Locale.US,
+                                ).format(Date(profile.expiresAt)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                        )
+                    }
+                    Text(if (open) "Close" else "Edit")
+                }
+                if (open) {
+                    if (choiceState.modifying) {
+                        SitePermissionModifyTable(
+                            levels = if (
+                                choiceState.selectedMode ==
+                                SiteMode.CUSTOM
+                            ) {
+                                SiteModeTable.complete(
+                                    choiceState.customLevels.orEmpty(),
+                                )
+                            } else {
+                                SiteModeTable.levels(
+                                    choiceState.selectedMode,
+                                )
+                            },
+                            onChange = { changed ->
+                                choiceState.customLevels = changed
+                                choiceState.selectedMode =
+                                    SiteModeTable.modeFor(changed)
+                                if (choiceState.selectedMode !=
+                                    SiteMode.CUSTOM
+                                ) {
+                                    choiceState.customLevels = null
+                                }
+                            },
+                        )
+                        TextButton(
+                            onClick = {
+                                choiceState.modifying = false
+                            },
+                        ) { Text("Back") }
+                    } else {
+                        SiteModeCards(
+                            selectedMode = choiceState.selectedMode,
+                            customLevels = choiceState.customLevels,
+                            onSelect = { mode ->
+                                choiceState.selectedMode = mode
+                                choiceState.customLevels = null
+                            },
+                        )
+                        TextButton(
+                            onClick = {
+                                choiceState.modifying = true
+                            },
+                        ) { Text("click here to modify") }
+                    }
+                    AlsoAllowSubdomainsRow(
+                        checked = choiceState.includeSubdomains,
+                        onChange = {
+                            choiceState.includeSubdomains = it
+                        },
+                    )
+                    Row(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                session.updateSitePermissionProfile(
+                                    profile.host,
+                                    SiteModeChoice(
+                                        mode =
+                                            choiceState.selectedMode,
+                                        customLevels = if (
+                                            choiceState.selectedMode ==
+                                            SiteMode.CUSTOM
+                                        ) {
+                                            SiteModeTable.complete(
+                                                choiceState.customLevels
+                                                    .orEmpty(),
+                                            )
+                                        } else {
+                                            null
+                                        },
+                                        includeSubdomains =
+                                            choiceState
+                                                .includeSubdomains,
+                                    ),
+                                )
+                                libraryTick++
+                                openHost = null
+                            },
+                        ) { Text("Save") }
+                        TextButton(
+                            onClick = {
+                                session
+                                    .revokeSitePermissionProfile(
+                                        profile.host,
+                                    )
+                                libraryTick++
+                                openHost = null
+                            },
+                        ) { Text("Revoke") }
+                    }
+                }
+            }
+        }
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun ColumnScope.BrowserAgentSendSitesSettingsPage(
-    session: com.example.byokchat.browser.BrowserSession,
-    libraryTickState: MutableState<Int>,
-    sendExpiry: Map<String, String>,
-    sendGrants: Pair<Set<String>, Set<String>>,
-    sendGrantHosts: Set<String>,
-) {
-    var libraryTick by libraryTickState
-    AgentSiteListCard(
-        footnote = "Sending and submitting on these sites happens without " +
-            "asking. Payment, delete and other sensitive actions " +
-            "still ask every time.",
-        emptyText = "No send sites approved yet. The agent asks before " +
-            "sending or submitting, with an Always allow choice.",
-        hosts = sendGrantHosts,
-        subdomainHosts = sendGrants.second,
-        onRemove = { host ->
-            session.revokeSendGrant(host)
-            libraryTick++
-        },
-        expiryByHost = sendExpiry,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun ColumnScope.BrowserAgentDownloadSitesSettingsPage(
-    session: com.example.byokchat.browser.BrowserSession,
-    libraryTickState: MutableState<Int>,
-    downloadGrants: Pair<Set<String>, Set<String>>,
-    grantHosts: Set<String>,
-    downloadExpiry: Map<String, String>,
-) {
-    var libraryTick by libraryTickState
-    AgentSiteListCard(
-        footnote = "The agent may download from these sites without asking. " +
-            "Always allow lasts 90 days, then you are asked again. " +
-            "Risky files still warn every time.",
-        emptyText = "No download sites approved yet. The agent asks before each download.",
-        hosts = grantHosts,
-        subdomainHosts = downloadGrants.second,
-        onRemove = { host ->
-            session.revokeDownloadGrant(host)
-            libraryTick++
-        },
-        expiryByHost = downloadExpiry,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun ColumnScope.BrowserAgentUploadSitesSettingsPage(
-    session: com.example.byokchat.browser.BrowserSession,
-    libraryTickState: MutableState<Int>,
-    uploadGrants: Pair<Set<String>, Set<String>>,
-    uploadGrantHosts: Set<String>,
-    uploadExpiry: Map<String, String>,
-) {
-    var libraryTick by libraryTickState
-    AgentSiteListCard(
-        footnote = "The agent may upload playground files to " +
-            "these sites without asking. Always allow " +
-            "lasts 90 days, then you are asked again.",
-        emptyText = "No upload sites approved yet. The agent asks before " +
-            "uploading.",
-        hosts = uploadGrantHosts,
-        subdomainHosts = uploadGrants.second,
-        onRemove = { host ->
-            session.revokeUploadGrant(host)
-            libraryTick++
-        },
-        expiryByHost = uploadExpiry,
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.BrowserAgentFieldRulesSettingsPage(
     session: com.example.byokchat.browser.BrowserSession,
@@ -303,13 +329,6 @@ internal fun ColumnScope.BrowserAgentFieldRulesSettingsPage(
             libraryTick++
         },
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun ColumnScope.BrowserAgentSensitiveActionsSettingsPage(
-) {
-    SensitiveActionsCard()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)

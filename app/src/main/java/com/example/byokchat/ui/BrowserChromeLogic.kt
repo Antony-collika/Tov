@@ -22,18 +22,12 @@ enum class BrowserSettingsPage(val title: String) {
     DISPLAY("Display & accessibility"),
     USER_AGENT("User agent"),
     AGENT_PERMISSIONS("Agent access & permissions"),
-    AGENT_USE_SITES("Sites the agent may use"),
-    AGENT_FILL_SITES("Sites the agent may fill"),
-    AGENT_SEND_SITES("Sites the agent may send or submit on"),
-    AGENT_DOWNLOAD_SITES("Sites the agent may download from"),
-    AGENT_UPLOAD_SITES("Sites the agent may upload to"),
+    AGENT_SITES("Sites and permissions"),
     AGENT_FIELD_RULES("Field filling rules"),
-    AGENT_SENSITIVE_ACTIONS("Sensitive actions"),
     AGENT_DOWNLOADS("Agent downloads"),
     SAVED_SCRIPTS("Saved scripts"),
     TYPING("Typing"),
     AGENT_EFFICIENCY("Agent efficiency"),
-    AGENT_ACTION_CHECKER("Action checker"),
     AGENT_LOG("Agent log"),
 }
 
@@ -76,15 +70,9 @@ object BrowserSettingsHierarchy {
     )
 
     val agentPermissionPages: List<BrowserSettingsPage> = listOf(
-        BrowserSettingsPage.AGENT_USE_SITES,
-        BrowserSettingsPage.AGENT_FILL_SITES,
-        BrowserSettingsPage.AGENT_SEND_SITES,
-        BrowserSettingsPage.AGENT_DOWNLOAD_SITES,
-        BrowserSettingsPage.AGENT_UPLOAD_SITES,
+        BrowserSettingsPage.AGENT_SITES,
         BrowserSettingsPage.AGENT_FIELD_RULES,
-        BrowserSettingsPage.AGENT_SENSITIVE_ACTIONS,
         BrowserSettingsPage.SAVED_SCRIPTS,
-        BrowserSettingsPage.AGENT_ACTION_CHECKER,
     )
 
     val privacyPages: List<BrowserSettingsPage> = listOf(

@@ -43,14 +43,12 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.DownloadFolderPick
 import com.example.byokchat.browser.DownloadFolders
 import com.example.byokchat.browser.DownloadOwner
-import com.example.byokchat.browser.resolveDownloadApproval
 import com.example.byokchat.browser.resolveDownloadFolderAsk
 import com.example.byokchat.browser.resolveDownloadWarning
 import com.example.byokchat.browser.GeolocationAsk
 import com.example.byokchat.browser.SafeBrowsingText
 import com.example.byokchat.browser.PermissionAsk
 import com.example.byokchat.browser.FileChooserAsk
-import com.example.byokchat.browser.SiteApproval
 import com.example.byokchat.browser.UserScriptApprovalDecision
 import com.example.byokchat.browser.UserScripts
 import com.example.byokchat.container
@@ -64,6 +62,9 @@ import com.example.byokchat.browser.resolveSafeBrowsingAsk
 import com.example.byokchat.browser.resolveScriptApproval
 import com.example.byokchat.browser.resolveSensitiveApproval
 import com.example.byokchat.browser.resolveSiteApproval
+import com.example.byokchat.browser.resolveOnboarding
+import com.example.byokchat.browser.resolveLoginOffer
+import com.example.byokchat.browser.AgentWebOnboardingChoice
 import com.example.byokchat.browser.resolveUserScriptApproval
 
 internal val AgentPromptDialogProperties = DialogProperties(
@@ -79,7 +80,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
     val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
-    val pendingDownload by session.pendingDownloadApproval.collectAsState()
+    val pendingOnboarding by session.pendingOnboarding.collectAsState()
+    val pendingLoginOffer by session.pendingLoginOffer.collectAsState()
+    val minimizedState = rememberMinimizedApprovalState()
     val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
     val passwordBoxes by session.passwordBoxes.collectAsState()
     val loginManualTyping by session.loginManualTyping.collectAsState()
@@ -155,373 +158,294 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         }
     }
 
-    pendingScript?.let { req ->
-        var showDetails by remember(req) { mutableStateOf(false) }
-        var denying by remember(req) { mutableStateOf(false) }
-        if (denying) {
-            DenialReasonDialog(
-                onSend = { reason -> session.resolveScriptApproval(false, reason) },
-                onCancel = { denying = false },
+    pendingOnboarding?.let { req ->
+        val onboardingState = remember(req) {
+            AgentWebOnboardingState(
+                req.initialMode, req.initialDurationDays,
             )
-        } else AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(BrowserUiText.scriptDialogText(req.explanation, req.reason))
-                    if (!req.verdictClean) {
-                        Text(
-                            "Checked independently — this step looks risky, so it can't run.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    } else {
-                        Text(
-                            "Checked independently — nothing looks harmful.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        Modifier.clickable { showDetails = !showDetails },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "See technical details",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (showDetails) {
-                        Text(
-                            req.code,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.fillMaxWidth()
-                                .height(160.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (BrowserUiText.isScriptRunAllowed(req.verdictClean)) {
-                    Button(onClick = { session.resolveScriptApproval(true) }) {
-                        Text("Run it")
-                    }
-                }
-            },
-            dismissButton = {
-                if (BrowserUiText.isScriptRunAllowed(req.verdictClean)) {
-                    TextButton(onClick = { denying = true }) {
-                        Text("Skip this step")
-                    }
-                } else {
-                    TextButton(onClick = { session.resolveScriptApproval(false) }) {
-                        Text("Close")
-                    }
-                }
-            },
-        )
+        }
+        MinimizableApproval(
+            id = "onboarding-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            AgentWebOnboardingDialog(
+                state = onboardingState,
+                onDone = { mode, days ->
+                    session.resolveOnboarding(
+                        AgentWebOnboardingChoice(mode, days),
+                    )
+                },
+                onSkip = { session.resolveOnboarding(null) },
+                onMinimize = minimize,
+            )
+        }
     }
 
     pendingSite?.let { req ->
-        var includeSubdomains by remember(req) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent use ${req.host}? Always allow lasts 90 days.")
-                    if (req.isLookalike) {
-                        Text(
-                            "This address looks very similar to a site you already trust. Double-check it before allowing it.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { includeSubdomains = !includeSubdomains },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = includeSubdomains,
-                            onCheckedChange = { includeSubdomains = it },
-                        )
-                        Text(
-                            "Also allow subdomains of this site",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedOnce, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Approve once") }
-                        Button(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.ApprovedAlways, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow") }
-                        TextButton(
-                            onClick = {
-                                session.resolveSiteApproval(
-                                    SiteApproval.Denied, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Don't allow") }
-                    }
-                }
-            },
-            confirmButton = {},
+        val choiceState = rememberSiteModeChoiceState(
+            key = req,
+            initialMode = req.initialMode,
+            initialCustomLevels = null,
+            initialIncludeSubdomains = true,
         )
+        MinimizableApproval(
+            id = "site-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            SiteModeChoiceDialog(
+                host = req.host,
+                state = choiceState,
+                confirmLabel = "Use this mode",
+                denyLabel = "Don't allow",
+                onConfirm = { session.resolveSiteApproval(it) },
+                onDeny = { session.resolveSiteApproval(null) },
+                onMinimize = minimize,
+            )
+        }
     }
 
-    pendingDownload?.let { req ->
-        var includeSubdomains by remember(req) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Let the web agent download from ${req.host}? Always allow lasts 90 days.")
-                    if (req.warning != null) {
-                        Text(
-                            req.warning,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                        Text(
-                            "This warning shows every time for this kind " +
-                                "of file, even on an always-allowed site.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        buildString {
-                            append(req.fileName)
-                            if (req.mimeType.isNotBlank()) append(" · ${req.mimeType}")
-                            if (req.contentLength > 0) {
-                                append(" · ${req.contentLength / 1024} KB")
-                            }
-                            append("\nTab: ${req.tabName}")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { includeSubdomains = !includeSubdomains },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = includeSubdomains,
-                            onCheckedChange = { includeSubdomains = it },
-                        )
-                        Text(
-                            "Also allow subdomains of this site",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                session.resolveDownloadApproval(
-                                    SiteApproval.ApprovedOnce, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Approve once") }
-                        Button(
-                            onClick = {
-                                session.resolveDownloadApproval(
-                                    SiteApproval.ApprovedAlways, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow downloads") }
-                        TextButton(
-                            onClick = {
-                                session.resolveDownloadApproval(
-                                    SiteApproval.Denied, includeSubdomains,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Don't allow") }
-                    }
-                }
-            },
-            confirmButton = {},
+    pendingLoginOffer?.let { req ->
+        val current = req.currentProfile
+        val choiceState = rememberSiteModeChoiceState(
+            key = req,
+            initialMode = current?.mode
+                ?: com.example.byokchat.browser.SiteMode.BALANCED,
+            initialCustomLevels = current?.customLevels,
+            initialIncludeSubdomains =
+                current?.includeSubdomains ?: true,
         )
+        MinimizableApproval(
+            id = "login-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            SiteModeChoiceDialog(
+                host = req.host,
+                state = choiceState,
+                confirmLabel = "Save",
+                denyLabel = "Keep current",
+                onConfirm = { session.resolveLoginOffer(it) },
+                onDeny = { session.resolveLoginOffer(null) },
+                onMinimize = minimize,
+                contextText = "You just signed in to ${req.host}. " +
+                    "The agent now works with your signed-in " +
+                    "account there. Change what it may do on " +
+                    "this site, or keep the current permissions.",
+            )
+        }
+    }
+
+    pendingScript?.let { req ->
+        var showDetails by remember(req) { mutableStateOf(false) }
+        var denying by remember(req) { mutableStateOf(false) }
+        MinimizableApproval(
+            id = "script-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            if (denying) {
+                DenialReasonDialog(
+                    onSend = { reason ->
+                        session.resolveScriptApproval(false, reason)
+                    },
+                    onCancel = { denying = false },
+                )
+            } else AlertDialog(
+                onDismissRequest = { },
+                properties = AgentPromptDialogProperties,
+                title = {
+                    ApprovalDialogTitle("Allow this script?", minimize)
+                },
+                text = {
+                    Column(
+                        Modifier
+                            .heightIn(max = 520.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement =
+                            Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (req.detail.isNotBlank()) {
+                            Text(
+                                req.detail,
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                            )
+                        } else {
+                            Text(
+                                BrowserUiText.scriptDialogText(
+                                    req.explanation, req.reason,
+                                ),
+                            )
+                        }
+                        if (!req.verdictClean) {
+                            Text(
+                                "Warning: this script looks risky. " +
+                                    (req.reason
+                                        ?: "It could not be verified " +
+                                        "as safe.") +
+                                    " Run it only if you trust " +
+                                    "what it will do.",
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        } else {
+                            Text(
+                                "Checked independently — nothing " +
+                                    "looks harmful.",
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            Modifier.clickable {
+                                showDetails = !showDetails
+                            },
+                            verticalAlignment =
+                                Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "See technical details",
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        if (showDetails) {
+                            Text(
+                                req.code,
+                                fontFamily = FontFamily.Monospace,
+                                style =
+                                    MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .verticalScroll(
+                                        rememberScrollState(),
+                                    ),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            session.resolveScriptApproval(true)
+                        },
+                    ) {
+                        Text(
+                            if (req.verdictClean) {
+                                "Run it"
+                            } else {
+                                "Run it anyway"
+                            },
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { denying = true }) {
+                        Text("Skip this step")
+                    }
+                },
+            )
+        }
     }
 
     pendingSensitive?.let { req ->
-        var includeSubdomains by remember(req) { mutableStateOf(false) }
         var alwaysAsk by remember(req) { mutableStateOf(false) }
         var denying by remember(req) { mutableStateOf(false) }
-        val grantHost = req.fillHost ?: req.sendHost ?: req.uploadHost
-        if (denying) {
-            DenialReasonDialog(
-                onSend = { reason ->
-                    session.resolveSensitiveApproval(
-                        false, denialReason = reason, alwaysAsk = alwaysAsk,
-                    )
+        MinimizableApproval(
+            id = "sensitive-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            if (denying) {
+                DenialReasonDialog(
+                    onSend = { reason ->
+                        session.resolveSensitiveApproval(
+                            false,
+                            denialReason = reason,
+                            alwaysAsk = alwaysAsk,
+                        )
+                    },
+                    onCancel = { denying = false },
+                )
+            } else AlertDialog(
+                onDismissRequest = { },
+                properties = AgentPromptDialogProperties,
+                title = {
+                    ApprovalDialogTitle("Allow this step?", minimize)
                 },
-                onCancel = { denying = false },
-            )
-        } else AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Allow this step?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(req.actionLabel)
-                    if (req.detail.isNotBlank()) {
+                text = {
+                    Column(
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
-                            req.detail,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState()),
+                            req.actionLabel,
+                            fontWeight = FontWeight.Bold,
                         )
-                    }
-                    if (grantHost != null) {
-                        Text(
-                            "Site approval lasts 90 days. Locked fields " +
-                                "stay locked; submitting asks separately.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (req.detail.isNotBlank()) {
+                            Text(
+                                req.detail,
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 300.dp)
+                                    .verticalScroll(
+                                        rememberScrollState(),
+                                    ),
+                            )
+                        }
                         if (req.alwaysAskLabel != null) {
                             Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable { alwaysAsk = !alwaysAsk },
-                                verticalAlignment = Alignment.CenterVertically,
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        alwaysAsk = !alwaysAsk
+                                    },
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
                             ) {
                                 Checkbox(
                                     checked = alwaysAsk,
-                                    onCheckedChange = { alwaysAsk = it },
+                                    onCheckedChange = {
+                                        alwaysAsk = it
+                                    },
                                 )
                                 Text(
                                     "Always ask for fields like this",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography
+                                        .bodyMedium,
                                 )
                             }
                         }
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    includeSubdomains = !includeSubdomains
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = includeSubdomains,
-                                onCheckedChange = { includeSubdomains = it },
-                            )
-                            Text(
-                                "Also allow subdomains of this site",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (req.fillForm) {
-                                Button(
-                                    onClick = {
-                                        session.resolveSensitiveApproval(
-                                            true, alwaysAsk = alwaysAsk,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Allow all in this form") }
-                                Button(
-                                    onClick = {
-                                        session.resolveSensitiveApproval(
-                                            approved = true,
-                                            approvedAlways = true,
-                                            includeSubdomains =
-                                                includeSubdomains,
-                                            alwaysAsk = alwaysAsk,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Allow on this site") }
-                            } else {
-                                Button(
-                                    onClick = {
-                                        session.resolveSensitiveApproval(
-                                            approved = true,
-                                            approvedAlways = true,
-                                            includeSubdomains =
-                                                includeSubdomains,
-                                            alwaysAsk = alwaysAsk,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        when {
-                                            req.fillHost != null ->
-                                                "Allow filling on this site"
-                                            req.uploadHost != null ->
-                                                "Allow uploading to this site"
-                                            else ->
-                                                "Allow sending on this site"
-                                        },
-                                    )
-                                }
-                                Button(
-                                    onClick = {
-                                        session.resolveSensitiveApproval(
-                                            true, alwaysAsk = alwaysAsk,
-                                        )
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("Allow once") }
-                            }
-                            TextButton(
-                                onClick = { denying = true },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Don't allow") }
-                        }
                     }
-                }
-            },
-            confirmButton = {
-                if (grantHost == null) {
-                    Button(onClick = { session.resolveSensitiveApproval(true) }) {
-                        Text("Allow")
-                    }
-                }
-            },
-            dismissButton = {
-                if (grantHost == null) {
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            session.resolveSensitiveApproval(
+                                true, alwaysAsk = alwaysAsk,
+                            )
+                        },
+                    ) { Text(req.allowLabel) }
+                },
+                dismissButton = {
                     TextButton(onClick = { denying = true }) {
                         Text("Don't allow")
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     pendingUserScript?.let { req ->
@@ -537,6 +461,11 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         val scopeValid = allSites ||
             (invalidSites.isEmpty() && UserScripts.normalizeSites(rawSites).isNotEmpty())
         var denying by remember(req) { mutableStateOf(false) }
+        MinimizableApproval(
+            id = "user-script-${System.identityHashCode(req)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
         if (denying) {
             DenialReasonDialog(
                 onSend = { reason -> session.resolveUserScriptApproval(null, reason) },
@@ -545,7 +474,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         } else AlertDialog(
             onDismissRequest = { },
             properties = AgentPromptDialogProperties,
-            title = { Text("Save this script?") },
+            title = {
+                ApprovalDialogTitle("Save this script?", minimize)
+            },
             text = {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
@@ -577,11 +508,27 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
+                        if (!req.verdictClean) {
+                            Text(
+                                "Warning: this script looks risky. " +
+                                    (req.reason
+                                        ?: "It could not be verified " +
+                                        "as safe.") +
+                                    " Save it only if you trust " +
+                                    "what it will do.",
+                                style =
+                                    MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                         Text(
-                            "After you save it, the agent can run it without asking " +
-                                "again, only within the sites below. You can change " +
-                                "or delete it later in Browser settings, under " +
-                                "Saved scripts.",
+                            "After you save it, running it follows " +
+                                "each site's Scripts permission. " +
+                                "A new or changed script always " +
+                                "asks again. You can change or " +
+                                "delete it later in Browser " +
+                                "settings, under Saved scripts.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -652,6 +599,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 }
             },
         )
+        }
     }
 
     passwordBoxes.values.firstOrNull { it.agentWaiting }
