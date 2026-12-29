@@ -289,6 +289,7 @@ class SubAgentRunner(
                 val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, startedAt)
                 withContext(subJob) {
                     while (true) {
+                    timeBudget.addApprovalWait(tools.awaitTakeoverResumed(runKey))
                     val liveAgent = if (currentAgent == null) agent
                         else currentAgent(agent.id)?.takeIf { it.enabled }
                             ?: agent.copy(toolUids = emptyList())
@@ -379,6 +380,7 @@ class SubAgentRunner(
                     var toolRowWritten = false
                     val screenshotFollowUps = mutableListOf<AiMessage>()
                     for (call in calls) {
+                        timeBudget.addApprovalWait(tools.awaitTakeoverResumed(runKey))
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {

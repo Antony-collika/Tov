@@ -59,7 +59,13 @@ data class FreshRef(val exists: Boolean, val entry: RefEntry?)
 data class TabInfo(val id: String, val url: String, val title: String, val isActive: Boolean = false)
 
 interface BrowserSessionGateway {
-    suspend fun beginAgentRun(runKey: String?, conversationId: String? = null): String? = null
+    suspend fun beginAgentRun(
+        runKey: String?,
+        conversationId: String? = null,
+        explicitUserTask: Boolean = false,
+    ): String? = null
+
+    suspend fun awaitTakeoverResumed(runKey: String): Long = 0L
 
     suspend fun <T> withBrowserOperation(block: suspend () -> T): T = block()
 

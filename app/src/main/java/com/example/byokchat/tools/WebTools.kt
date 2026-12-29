@@ -164,6 +164,7 @@ object WebTools {
                         val blocked = session.beginAgentRun(
                             currentRunKey() ?: currentTurnId()?.let { "main:$it" },
                             currentConversationId(),
+                            currentRunExplicitUserTask(),
                         )
                         val result = if (blocked != null) {
                             webError(blocked)

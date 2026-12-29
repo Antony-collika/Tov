@@ -283,7 +283,7 @@ suspend fun BrowserSession.fillPasswordBox(tabId: String, username: String): Str
     if (box.agentWaiting) {
         completeLoginGate(LoginResolution.Filled, tab.url, tabId)
         if (_ownership.value == BrowserOwnership.UserDriving &&
-            _taskBrief.value != null
+            _taskBrief.value != null && takeoverPause == null
         ) {
             takeoverActive = false
             _ownership.value = BrowserOwnership.AgentDriving
@@ -336,7 +336,7 @@ fun BrowserSession.dismissPasswordBox(tabId: String) {
 
 internal fun BrowserSession.restoreAgentDrivingAfterBox() {
     if (_ownership.value == BrowserOwnership.UserDriving &&
-        _taskBrief.value != null
+        _taskBrief.value != null && takeoverPause == null
     ) {
         takeoverActive = false
         _ownership.value = BrowserOwnership.AgentDriving

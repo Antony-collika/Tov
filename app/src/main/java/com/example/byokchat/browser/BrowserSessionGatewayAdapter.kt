@@ -211,8 +211,14 @@ class BrowserSessionGatewayAdapter(
     override suspend fun swipePoint(x: Int, y: Int, direction: String, target: String?): Snapshot =
         toSnapshot(session.swipePoint(x, y, direction, target))
 
-    override suspend fun beginAgentRun(runKey: String?, conversationId: String?): String? =
-        session.beginAgentRun(runKey, conversationId)
+    override suspend fun beginAgentRun(
+        runKey: String?,
+        conversationId: String?,
+        explicitUserTask: Boolean,
+    ): String? = session.beginAgentRun(runKey, conversationId, explicitUserTask)
+
+    override suspend fun awaitTakeoverResumed(runKey: String): Long =
+        session.awaitTakeoverResumed(runKey)
 
     override suspend fun <T> withBrowserOperation(block: suspend () -> T): T {
         if (!session.operationMutex.tryLock()) {

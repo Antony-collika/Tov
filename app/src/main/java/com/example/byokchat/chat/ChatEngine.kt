@@ -24,6 +24,7 @@ import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.util.ModelTimeBudget
+import com.example.byokchat.tools.RunScope
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -217,6 +218,7 @@ class ChatEngine(
         val timeoutMinutes = settings.maxToolRoundTimeoutMinutes.value
         val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, System.currentTimeMillis())
         while (true) {
+            timeBudget.addApprovalWait(tools.awaitTakeoverResumed("main:$turnId"))
             val conv = db.conversations().get(conversationId) ?: return
             val assistantId = UUID.randomUUID().toString()
             val base = MessageEntity(
@@ -478,7 +480,9 @@ class ChatEngine(
                     val callAction = ToolErrorBlocker.actionOf(call.argsJson)
                     errorBlocker.refusalFor(toolUid, call.name, callAction)?.let { refusal ->
                         ToolOutcome(toolUid, refusal, false)
-                    } ?: tools.execute(call, turnId, exposed, conversationId)
+                    } ?: withContext(RunScope("main:$turnId", explicitUserTask = wakeText == null)) {
+                        tools.execute(call, turnId, exposed, conversationId)
+                    }
                         .also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }
                 } catch (e: CancellationException) {
                     browserNarration?.toolFinished(conversationId, "main", completed = false)

@@ -369,6 +369,14 @@ class BrowserSession(
 
     internal var takeoverActive = false
 
+    internal val _takeoverPause = MutableStateFlow<TakeoverPause?>(null)
+
+    internal var takeoverPause: TakeoverPause?
+        get() = _takeoverPause.value
+        set(value) {
+            _takeoverPause.value = value
+        }
+
     internal var browserOwnerKey: String? = null
 
     internal var browserOwnerRunKey: String? = null

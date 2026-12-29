@@ -19,6 +19,7 @@ interface ToolRuntime {
     suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>? = null, conversationId: String? = null): ToolOutcome
     fun endTurn(turnId: String)
     fun endRun(runKey: String) {}
+    suspend fun awaitTakeoverResumed(runKey: String): Long = 0L
     fun uidForName(name: String, exposed: List<ParsedTool>? = null): String?
     fun nameForUid(uid: String, exposed: List<ParsedTool>? = null): String?
     suspend fun definitionsForMain(selectedUids: List<String>): List<Pair<String, ToolDef>>

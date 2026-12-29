@@ -438,6 +438,66 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `takeover pauses only the web owner run until handback`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("sub:web:1", "chat-a")
+        session.navigate("https://example.com")
+        session.takeOver()
+
+        val owner = async { session.awaitTakeoverResumed("sub:web:1") }
+        delay(100)
+        assertFalse(owner.isCompleted)
+        assertNotNull(withTimeoutOrNull(1_000) {
+            session.awaitTakeoverResumed("sub:files:1")
+        })
+
+        repeat(TAKEOVER_SECONDS) { session.tickTimerOnce() }
+        assertTrue(session.takeoverExpired.value)
+        delay(100)
+        assertFalse(owner.isCompleted)
+
+        session.handBack()
+        assertNotNull(withTimeoutOrNull(1_000) { owner.await() })
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+    }
+
+    @Test
+    fun `wake main run does not cancel takeover but explicit main task supersedes it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        var stoppedRun: String? = null
+        session.onUserStopBrowser = { stoppedRun = it }
+        session.beginAgentRun("sub:web:1", "chat-a")
+        session.navigate("https://example.com")
+        session.takeOver()
+
+        assertNull(session.beginAgentRun("main:wake", "chat-a", explicitUserTask = false))
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertTrue(session.takeoverActiveFlow.value)
+        assertNull(stoppedRun)
+
+        assertNull(session.beginAgentRun("main:new", "chat-a", explicitUserTask = true))
+        assertEquals(BrowserOwnership.AgentDriving, session.ownership.value)
+        assertFalse(session.takeoverActiveFlow.value)
+        assertEquals("sub:web:1", stoppedRun)
+    }
+
+    @Test
+    fun `explicit main task in another conversation cannot steal takeover`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun("main:1", "chat-a")
+        session.navigate("https://example.com")
+        session.takeOver()
+
+        val blocked = session.beginAgentRun("main:2", "chat-b", explicitUserTask = true)
+        assertTrue(blocked!!.contains("Another agent task"))
+        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertTrue(session.takeoverActiveFlow.value)
+    }
+
+    @Test
     fun `agent stopping ends takeover and new main message drives again`() = runBlocking {
         val session = newSession()
         approveExample(session)

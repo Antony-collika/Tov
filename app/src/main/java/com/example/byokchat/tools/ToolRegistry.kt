@@ -232,6 +232,9 @@ class ToolRegistry(
 
     override fun endRun(runKey: String) = confirmations.endRun(runKey)
 
+    override suspend fun awaitTakeoverResumed(runKey: String): Long =
+        browserDeps?.session?.awaitTakeoverResumed(runKey) ?: 0L
+
     override suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
         val tracker = ApprovalWaitTracker(currentCoroutineContext()[ApprovalWaitTracker])
         val outcome = withContext(tracker) { executeInner(call, turnId, exposed, conversationId) }
@@ -239,6 +242,7 @@ class ToolRegistry(
     }
 
     private suspend fun executeInner(call: AiToolCall, turnId: String, exposed: List<ParsedTool>?, conversationId: String?): ToolOutcome {
+        awaitTakeoverResumed(currentRunKey() ?: "main:$turnId")
         env.fs.clearMeta()
         val tool = if (exposed != null) {
             exposed.firstOrNull { it.name == call.name }?.uid?.let(byUid::get)
@@ -331,6 +335,7 @@ class ToolRegistry(
                 )
             }
         }
+        awaitTakeoverResumed(currentRunKey() ?: "main:$turnId")
 
         return try {
             val imageScope = ToolImageScope()

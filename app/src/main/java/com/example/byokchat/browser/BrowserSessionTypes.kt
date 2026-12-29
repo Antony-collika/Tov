@@ -43,6 +43,8 @@ const val POPUP_WATCH_POLL_MS = 2_000L
 
 const val OVERLAY_HIDE_SETTLE_MS = 90L
 
+data class TakeoverPause(val runKey: String?)
+
 enum class BrowserOwnership {
     AgentDriving,
     UserDriving,
