@@ -647,7 +647,7 @@ object WebTools {
                 "list glances over the AI tabs — title, domain, which is active, which is blank, no page content " +
                 "(tabs the user opened themselves are private and never listed, not even as a count); " +
                 "switch goes to another AI tab (needs tab_id, from the list action) and returns its page snapshot; " +
-                close closes an AI tab (needs tab_id; site permissions decide whether to ask) and returns the snapshot of the tab that becomes active. " +
+                "close closes an AI tab (needs tab_id; site permissions decide whether to ask) and returns the snapshot of the tab that becomes active. " +
                 "To open a page in a new tab, use web_url action \"new_tab\" instead.",
             schema = schema {
                 str("action", "Which action to run: list, switch or close.", required = true,
