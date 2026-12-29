@@ -604,7 +604,7 @@ fun AgentWebOnboardingDialog(
                         )
                         SiteModeCards(
                             selectedMode = state.selectedMode,
-                            state.customLevels = null,
+                            customLevels = null,
                             onSelect = { state.selectedMode = it },
                         )
                         Text(
