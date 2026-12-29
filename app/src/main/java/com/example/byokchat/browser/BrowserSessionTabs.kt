@@ -876,7 +876,16 @@ suspend fun BrowserSession.closeTab(id: String): BrowserSnapshot {
     return closeTabInternal(id, agentDriven = true)
 }
 
-suspend fun BrowserSession.closeTabByUser(id: String): BrowserSnapshot = closeTabInternal(id, agentDriven = false)
+suspend fun BrowserSession.closeTabByUser(id: String): BrowserSnapshot {
+    val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+    if (!gateLiveTabTakeaway(id, LiveTabTakeawayKind.CLOSE_TAB)) {
+        return BrowserSnapshot(
+            tab.url, tab.title, "", false, null, tabs.value,
+            tabId = tab.id,
+        )
+    }
+    return closeTabInternal(id, agentDriven = false)
+}
 
 internal suspend fun BrowserSession.closeTabInternal(
     id: String,
@@ -989,6 +998,12 @@ suspend fun BrowserSession.systemBack(): SystemBackAction {
             SystemBackAction.HISTORY_BACK
         }
         SystemBackAction.CLOSE_TO_OPENER -> {
+            if (!gateLiveTabTakeaway(
+                    tab.id, LiveTabTakeawayKind.CLOSE_TAB,
+                )
+            ) {
+                return SystemBackAction.KEPT_LIVE_TAB
+            }
             closeTabInternal(
                 tab.id, agentDriven = false,
                 preferredNextId = opener?.id,
@@ -1005,6 +1020,7 @@ suspend fun BrowserSession.systemBack(): SystemBackAction {
         SystemBackAction.GO_TO_CHAT -> SystemBackAction.GO_TO_CHAT
         SystemBackAction.BLOCKED_AGENT_DRIVING ->
             SystemBackAction.BLOCKED_AGENT_DRIVING
+        SystemBackAction.KEPT_LIVE_TAB -> SystemBackAction.KEPT_LIVE_TAB
     }
 }
 
@@ -1039,6 +1055,11 @@ suspend fun BrowserSession.setTabMode(id: String, mode: TabMode): BrowserSnapsho
         return errorSnapshot(
             "Incognito is not available on this device's WebView, so it is not offered rather than faked.",
         )
+    }
+    if (mode != TabMode.AI_COLLAB &&
+        !gateLiveTabTakeaway(id, LiveTabTakeawayKind.CHANGE_MODE)
+    ) {
+        return BrowserSnapshot(tab.url, tab.title, "", false, null, tabs.value)
     }
     val profileChanges = (tab.mode == TabMode.INCOGNITO) != (mode == TabMode.INCOGNITO)
     tab.mode = mode

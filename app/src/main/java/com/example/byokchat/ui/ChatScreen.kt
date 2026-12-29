@@ -60,6 +60,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
+import com.example.byokchat.browser.stop
 import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.chat.attachedFileNames
 import com.example.byokchat.chat.extractFileBlocks
@@ -554,6 +555,32 @@ fun ChatScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = onOpenBrowser) { Text("Open browser") }
+                        }
+                    }
+                }
+                val heldNotices by container.browserSession
+                    .heldBrowserTaskNotices.collectAsState()
+                val held = heldNotices[conversationId]
+                if (held != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                held.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                container.browserSession.stop()
+                            }) { Text("Stop that task") }
+                            TextButton(onClick = onOpenBrowser) {
+                                Text("Open browser")
+                            }
                         }
                     }
                 }

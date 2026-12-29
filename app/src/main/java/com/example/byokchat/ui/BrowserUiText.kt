@@ -26,6 +26,10 @@ object BrowserUiText {
     fun normalizeAddressInput(input: String, engine: SearchEngine = SearchEngine.GOOGLE): String =
         AddressInput.resolve(input, engine) ?: ""
 
+    fun sessionTurnLabel(title: String?, turnNo: Int): String =
+        com.example.byokchat.browser.LiveTaskText
+            .sessionTurnLabel(title, turnNo)
+
     fun handbackLines(state: HandbackState): List<String> {
         val lines = mutableListOf<String>()
         lines += if (state.samePage) "Same page as before" else "The page changed while you were driving"

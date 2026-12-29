@@ -87,6 +87,8 @@ import com.example.byokchat.browser.refreshAutoRunScripts
 import com.example.byokchat.browser.stop
 import com.example.byokchat.browser.handBack
 import com.example.byokchat.browser.openUserTab
+import com.example.byokchat.browser.answerLiveTabTakeaway
+import com.example.byokchat.browser.LiveTabTakeawayKind
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -319,6 +321,55 @@ internal fun BoxScope.BrowserHandbackDialog(
                 },
             )
         }
+}
+
+@Composable
+internal fun BoxScope.BrowserLiveTabTakeawayDialog(
+    session: com.example.byokchat.browser.BrowserSession,
+    onKeepTask: () -> Unit,
+) {
+    val ask by session.liveTabTakeawayAsk.collectAsState()
+    ask?.let { current ->
+        AlertDialog(
+            onDismissRequest = {
+                session.answerLiveTabTakeaway(false)
+                onKeepTask()
+            },
+            title = { Text("Stop current task?") },
+            text = {
+                Text(
+                    "${current.agentName} is using this tab for session " +
+                        BrowserUiText.sessionTurnLabel(
+                            current.sessionTitle, current.turnNo,
+                        ) +
+                        ". " +
+                        if (current.kind ==
+                            LiveTabTakeawayKind.CLOSE_TAB
+                        ) {
+                            "Closing this tab will stop that task."
+                        } else {
+                            "Changing this tab's mode will stop " +
+                                "that task."
+                        },
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { session.answerLiveTabTakeaway(true) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Stop task") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    session.answerLiveTabTakeaway(false)
+                    onKeepTask()
+                }) { Text("Keep task") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)

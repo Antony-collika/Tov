@@ -8,6 +8,8 @@ enum class SystemBackAction {
     GO_TO_CHAT,
 
     BLOCKED_AGENT_DRIVING,
+
+    KEPT_LIVE_TAB,
 }
 
 object SystemBackPolicy {

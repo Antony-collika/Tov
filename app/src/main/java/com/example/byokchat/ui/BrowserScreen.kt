@@ -1128,6 +1128,10 @@ fun BrowserScreen(
         handbackNoteState = handbackNoteState,
         handbackStateState = handbackStateState,
     )
+    BrowserLiveTabTakeawayDialog(
+        session = session,
+        onKeepTask = { showTabsSheet = false },
+    )
     BrowserHistorySheet(
         session = session,
         showHistorySheetState = showHistorySheetState,

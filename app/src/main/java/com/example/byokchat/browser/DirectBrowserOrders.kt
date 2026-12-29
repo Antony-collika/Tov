@@ -37,6 +37,16 @@ data class LiveBrowserTask(
     val tabId: String?,
 )
 
+object LiveTaskText {
+
+    fun sessionTurnLabel(title: String?, turnNo: Int): String {
+        val name = title?.trim().orEmpty().ifBlank { "New chat" }
+        val shown = if (name.length > 20) name.take(20) + "…" else name
+        return if (turnNo > 0) "\"$shown\" · turn $turnNo"
+        else "\"$shown\""
+    }
+}
+
 object DirectOrderText {
 
     fun modelText(order: DirectBrowserOrder): String {

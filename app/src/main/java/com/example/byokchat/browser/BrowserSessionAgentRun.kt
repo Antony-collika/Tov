@@ -993,6 +993,16 @@ internal suspend fun BrowserSession.awaitAgentDriving(): String? {
     }
 }
 
+internal suspend fun BrowserSession.heldTaskDescription(): String {
+    val live = _liveBrowserTask.value
+    if (live == null) return "another agent task"
+    val title = runCatching {
+        conversationTitle?.invoke(live.conversationId)
+    }.getOrNull()
+    return "${live.agentName} in session " +
+        LiveTaskText.sessionTurnLabel(title, live.turnNo)
+}
+
 suspend fun BrowserSession.beginAgentRun(
     runKey: String?,
     conversationId: String? = null,
@@ -1005,6 +1015,7 @@ suspend fun BrowserSession.beginAgentRun(
 ): String? {
     val ownerKey = conversationId?.let { "conversation:$it" } ?: runKey
     var waitedForTakeover = false
+    var waitedSameOwnerPause = false
     while (true) {
         val pause = takeoverPause
         if (pause == null || _taskBrief.value == null) break
@@ -1022,8 +1033,33 @@ suspend fun BrowserSession.beginAgentRun(
             ownerKey != null && ownerKey == browserOwnerKey
         if (!explicitNewTask) {
             waitedForTakeover = true
-            awaitingUser {
-                _takeoverPause.first { it == null }
+            if (ownerKey != null && ownerKey == browserOwnerKey) {
+                waitedSameOwnerPause = true
+            }
+            if (conversationId != null &&
+                ownerKey != browserOwnerKey
+            ) {
+                val held = heldTaskDescription()
+                _heldBrowserTaskNotices.value =
+                    _heldBrowserTaskNotices.value + (conversationId to
+                        BrowserWaiting(
+                            "The browser is held by $held, and the " +
+                                "user is driving it. This web work " +
+                                "will start after the user hands " +
+                                "back, or after that task is stopped.",
+                            conversationId,
+                            canStopBrowserTask = true,
+                        ))
+            }
+            try {
+                awaitingUser {
+                    _takeoverPause.first { it == null }
+                }
+            } finally {
+                if (conversationId != null) {
+                    _heldBrowserTaskNotices.value =
+                        _heldBrowserTaskNotices.value - conversationId
+                }
             }
             continue
         }
@@ -1063,7 +1099,8 @@ suspend fun BrowserSession.beginAgentRun(
         }
         break
     }
-    if (waitedForTakeover && _taskBrief.value == null &&
+    if (waitedForTakeover && waitedSameOwnerPause &&
+        _taskBrief.value == null &&
         lastTaskEndKind == AgentRunEnd.USER_STOP
     ) {
         return STOPPED_MESSAGE
@@ -1071,9 +1108,10 @@ suspend fun BrowserSession.beginAgentRun(
     if (browserOwnerKey != null && ownerKey != null &&
         browserOwnerKey != ownerKey && _taskBrief.value != null
     ) {
-        return "Another agent task is already driving this browser session, so this " +
-            "web action was not run. Do not retry in a loop; wait for that task to finish, " +
-            "or report that the browser is busy."
+        return "The browser is held by ${heldTaskDescription()}, so this " +
+            "web action was not run. Do not retry in a loop; wait for " +
+            "that task to finish, or tell the user they can stop that " +
+            "task in the browser."
     }
     val previousRunKey = lastAgentRunKey
     if (runKey != null) lastAgentRunKey = runKey
@@ -1533,6 +1571,7 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
     browserOwnerKey = null
     browserOwnerRunKey = null
     _liveBrowserTask.value = null
+    _heldBrowserTaskNotices.value = emptyMap()
     _taskBrief.value = null
     stepCounter = 0
     _stepIndex.value = 0
@@ -1674,7 +1713,7 @@ suspend fun BrowserSession.handBack(): HandbackState {
     )
 }
 
-fun BrowserSession.stop() {
+internal fun BrowserSession.stopBrowserTaskNow(): String? {
     takeoverActive = false
     takeoverPause = null
     val runKey = browserOwnerRunKey ?: lastAgentRunKey
@@ -1690,5 +1729,67 @@ fun BrowserSession.stop() {
         tab.failureCount = 0
     }
     auditLog.log(sessionId, "task_stopped", emptyMap())
+    return runKey
+}
+
+fun BrowserSession.stop() {
+    val runKey = stopBrowserTaskNow()
     scope.launch { runCatching { onUserStopBrowser?.invoke(runKey) } }
+}
+
+suspend fun BrowserSession.gateLiveTabTakeaway(
+    tabId: String,
+    kind: LiveTabTakeawayKind,
+): Boolean {
+    val live = liveTaskForTab(tabId) ?: return true
+    if (_liveTabTakeawayAsk.value != null) return false
+    val ask = LiveTabTakeawayAsk(
+        tabId = tabId,
+        kind = kind,
+        agentName = live.agentName,
+        sessionTitle = null,
+        turnNo = live.turnNo,
+    )
+    _liveTabTakeawayAsk.value = ask
+    val stopTask = try {
+        val title = runCatching {
+            conversationTitle?.invoke(live.conversationId)
+        }.getOrNull()
+        if (_liveTabTakeawayAsk.value?.result === ask.result) {
+            _liveTabTakeawayAsk.value = ask.copy(sessionTitle = title)
+        }
+        ask.result.await()
+    } finally {
+        if (_liveTabTakeawayAsk.value?.result === ask.result) {
+            _liveTabTakeawayAsk.value = null
+        }
+    }
+    if (!stopTask) {
+        if (tabsMap.containsKey(tabId) &&
+            viewedTabIdInternal != tabId
+        ) {
+            switchTabByUser(tabId)
+        }
+        return false
+    }
+    if (liveTaskForTab(tabId)?.runKey != live.runKey) return true
+    val runKey = stopBrowserTaskNow()
+    val stopped = try {
+        onUserStopBrowser?.invoke(runKey) ?: true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+    if (!stopped) {
+        _notice.value = BrowserNotice(
+            "The current task did not stop, so the tab was left as it is.",
+        )
+        return false
+    }
+    return true
+}
+
+fun BrowserSession.answerLiveTabTakeaway(stopTask: Boolean) {
+    _liveTabTakeawayAsk.value?.result?.complete(stopTask)
 }

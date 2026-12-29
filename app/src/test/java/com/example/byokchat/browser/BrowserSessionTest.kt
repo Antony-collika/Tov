@@ -2032,4 +2032,191 @@ class BrowserSessionTest {
             session.drainDirectOrders("sub:web:run-1").map { it.userText },
         )
     }
+
+    private suspend fun liveSession(
+        runKey: String = "sub:web:run-1",
+        conversationId: String = "chat-a",
+    ): Pair<BrowserSession, String> {
+        val session = newSession()
+        approveExample(session)
+        session.conversationTitle = { "A very long session title here" }
+        session.beginAgentRun(
+            runKey, conversationId,
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 4,
+        )
+        session.navigate("https://example.com")
+        return session to session.liveBrowserTask.value!!.tabId!!
+    }
+
+    @Test
+    fun `closing live tab asks and No keeps tab and task`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        session.takeOver()
+        val closing = async { session.closeTabByUser(liveTab) }
+        delay(100)
+        val ask = session.liveTabTakeawayAsk.value
+        assertNotNull(ask)
+        assertEquals(LiveTabTakeawayKind.CLOSE_TAB, ask!!.kind)
+        assertEquals("Webby", ask.agentName)
+        assertEquals(4, ask.turnNo)
+        assertFalse(closing.isCompleted)
+        session.answerLiveTabTakeaway(false)
+        closing.await()
+        assertTrue(session.tabs.value.any { it.id == liveTab })
+        assertNotNull(session.taskBrief.value)
+        assertNotNull(session.liveBrowserTask.value)
+        assertTrue(session.takeoverActiveFlow.value)
+        assertEquals(liveTab, session.activeTabId.value)
+    }
+
+    @Test
+    fun `closing live tab Yes stops task then closes and new chat can browse`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        var stoppedRun: String? = null
+        session.onUserStopBrowser = { stoppedRun = it; true }
+        session.takeOver()
+        val closing = async { session.closeTabByUser(liveTab) }
+        delay(100)
+        assertNotNull(session.liveTabTakeawayAsk.value)
+        session.answerLiveTabTakeaway(true)
+        closing.await()
+        assertEquals("sub:web:run-1", stoppedRun)
+        assertTrue(session.tabs.value.none { it.id == liveTab })
+        assertNull(session.taskBrief.value)
+        assertNull(session.liveBrowserTask.value)
+        assertFalse(session.takeoverActiveFlow.value)
+        assertNull(
+            session.beginAgentRun(
+                "main:new", "chat-b",
+                agentName = "Main", turnId = "turn-9", turnNo = 1,
+            ),
+        )
+        assertTrue(session.navigate("https://example.com").ok)
+    }
+
+    @Test
+    fun `changing live tab mode asks and No keeps mode and task`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        val changing = async { session.setTabMode(liveTab, TabMode.USER) }
+        delay(100)
+        val ask = session.liveTabTakeawayAsk.value
+        assertNotNull(ask)
+        assertEquals(LiveTabTakeawayKind.CHANGE_MODE, ask!!.kind)
+        session.answerLiveTabTakeaway(false)
+        changing.await()
+        assertEquals(
+            TabMode.AI_COLLAB,
+            session.tabs.value.first { it.id == liveTab }.mode,
+        )
+        assertNotNull(session.liveBrowserTask.value)
+    }
+
+    @Test
+    fun `changing live tab mode Yes stops task then changes mode`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        var stoppedRun: String? = null
+        session.onUserStopBrowser = { stoppedRun = it; true }
+        val changing = async { session.setTabMode(liveTab, TabMode.USER) }
+        delay(100)
+        session.answerLiveTabTakeaway(true)
+        changing.await()
+        assertEquals("sub:web:run-1", stoppedRun)
+        assertEquals(
+            TabMode.USER,
+            session.tabs.value.first { it.id == liveTab }.mode,
+        )
+        assertNull(session.liveBrowserTask.value)
+        assertNull(session.taskBrief.value)
+    }
+
+    @Test
+    fun `closing another tab never asks and never stops task`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        val other = session.tabs.value.first { it.id != liveTab }
+        session.closeTabByUser(other.id)
+        assertNull(session.liveTabTakeawayAsk.value)
+        assertNotNull(session.liveBrowserTask.value)
+        assertEquals(liveTab, session.liveBrowserTask.value!!.tabId)
+    }
+
+    @Test
+    fun `agent closing its own tab is not a user stop`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        var stoppedRun: String? = null
+        session.onUserStopBrowser = { stoppedRun = it; true }
+        session.closeTab(liveTab)
+        assertNull(session.liveTabTakeawayAsk.value)
+        assertNull(stoppedRun)
+        assertNotNull(session.taskBrief.value)
+    }
+
+    @Test
+    fun `undo reopening closed live tab does not revive stopped task`() = runBlocking {
+        val (session, liveTab) = liveSession()
+        session.onUserStopBrowser = { true }
+        val closing = async { session.closeTabByUser(liveTab) }
+        delay(100)
+        session.answerLiveTabTakeaway(true)
+        closing.await()
+        assertNull(session.liveBrowserTask.value)
+        session.reopenClosedTab(activate = false)
+        assertNull(session.liveBrowserTask.value)
+        assertNull(session.taskBrief.value)
+        assertNull(session.liveTabTakeawayAsk.value)
+    }
+
+    @Test
+    fun `new chat meeting held browser gets notice and stop path`() = runBlocking {
+        val (session, _) = liveSession()
+        session.takeOver()
+        val waiting = async {
+            session.beginAgentRun(
+                "main:new", "chat-b", explicitUserTask = true,
+                taskStartedAtMs = System.currentTimeMillis() + 1000,
+                agentName = "Main", turnId = "turn-9", turnNo = 1,
+            )
+        }
+        delay(150)
+        assertFalse(waiting.isCompleted)
+        val notice = session.heldBrowserTaskNotices.value["chat-b"]
+        assertNotNull(notice)
+        assertTrue(notice!!.canStopBrowserTask)
+        assertTrue(notice.message.contains("Webby"))
+        assertTrue(notice.message.contains("turn 4"))
+        assertTrue(notice.message.contains("A very long session …"))
+        session.stop()
+        assertNull(withTimeoutOrNull(2000) { waiting.await() })
+        assertTrue(session.navigate("https://example.com").ok)
+    }
+
+    @Test
+    fun `closing live tab during manual login stops the right run`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.beginAgentRun(
+            "sub:web:run-1", "chat-a",
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 4,
+        )
+        session.navigate("https://example.com/login")
+        val liveTab = session.liveBrowserTask.value!!.tabId!!
+        session.beginManualLogin()
+        val pause = session.takeoverPauseFlow.value!!
+        assertTrue(pause.manualLogin)
+        assertEquals(liveTab, pause.tabId)
+        assertEquals("Webby", pause.agentName)
+        var stoppedRun: String? = null
+        session.onUserStopBrowser = { stoppedRun = it; true }
+        val closing = async { session.closeTabByUser(liveTab) }
+        delay(100)
+        assertNotNull(session.liveTabTakeawayAsk.value)
+        session.answerLiveTabTakeaway(true)
+        closing.await()
+        assertEquals("sub:web:run-1", stoppedRun)
+        assertTrue(session.tabs.value.none { it.id == liveTab })
+        assertNull(session.liveBrowserTask.value)
+        assertNull(session.takeoverPauseFlow.value)
+    }
 }

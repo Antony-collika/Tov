@@ -98,6 +98,18 @@ data class SensitiveApprovalRequest(
 data class BrowserWaiting(
     val message: String,
     val conversationId: String?,
+    val canStopBrowserTask: Boolean = false,
+)
+
+enum class LiveTabTakeawayKind { CLOSE_TAB, CHANGE_MODE }
+
+data class LiveTabTakeawayAsk(
+    val tabId: String,
+    val kind: LiveTabTakeawayKind,
+    val agentName: String,
+    val sessionTitle: String?,
+    val turnNo: Int,
+    val result: CompletableDeferred<Boolean> = CompletableDeferred(),
 )
 
 data class PopupBlockedCard(

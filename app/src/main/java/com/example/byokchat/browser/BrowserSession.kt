@@ -394,6 +394,20 @@ class BrowserSession(
     internal val directOrdersByRun =
         mutableMapOf<String, MutableList<DirectBrowserOrder>>()
 
+    internal val _liveTabTakeawayAsk =
+        MutableStateFlow<LiveTabTakeawayAsk?>(null)
+
+    val liveTabTakeawayAsk: StateFlow<LiveTabTakeawayAsk?> =
+        _liveTabTakeawayAsk.asStateFlow()
+
+    internal val _heldBrowserTaskNotices =
+        MutableStateFlow<Map<String, BrowserWaiting>>(emptyMap())
+
+    val heldBrowserTaskNotices: StateFlow<Map<String, BrowserWaiting>> =
+        _heldBrowserTaskNotices.asStateFlow()
+
+    var conversationTitle: (suspend (String) -> String?)? = null
+
     @Volatile internal var lastTaskEndKind: AgentRunEnd? = null
 
     val operationMutex = Mutex()

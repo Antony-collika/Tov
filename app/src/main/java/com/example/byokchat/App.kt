@@ -157,6 +157,9 @@ class AppContainer(val context: Context) {
                 else -> true
             }
         }
+        browserSession.conversationTitle = { conversationId ->
+            db.conversations().get(conversationId)?.title
+        }
         registry.onMainWakeText = { conv, text -> engine.requestWakeText(conv, text) }
         confirmations.onRequested = { req -> if (!AppVisibility.inForeground) notifier.notifyConfirmation(req) }
         confirmations.onFinished = { req -> notifier.cancelConfirmation(req.id) }

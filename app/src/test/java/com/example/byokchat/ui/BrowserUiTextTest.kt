@@ -269,4 +269,22 @@ class BrowserUiTextTest {
         )
         assertTrue(shared.contains("shared with AI"))
     }
+
+    @Test
+    fun sessionTurnLabelTruncatesTitleToTwentyChars() {
+        assertEquals(
+            "\"A very long session …\" · turn 4",
+            BrowserUiText.sessionTurnLabel(
+                "A very long session title here", 4,
+            ),
+        )
+        assertEquals(
+            "\"Short\" · turn 1",
+            BrowserUiText.sessionTurnLabel("Short", 1),
+        )
+        assertEquals(
+            "\"New chat\"",
+            BrowserUiText.sessionTurnLabel(null, 0),
+        )
+    }
 }
