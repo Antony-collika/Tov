@@ -278,39 +278,6 @@ class BrowserCoreTest {
     }
 
     @Test
-    fun downloadApprovalScopesExactVsSubdomains() {
-        val exact = setOf("example.com", "www.example.com")
-        assertTrue(DownloadApprovalPolicy.isCovered("example.com", exact, emptySet()))
-        assertTrue(DownloadApprovalPolicy.isCovered("www.example.com", exact, emptySet()))
-        assertFalse(DownloadApprovalPolicy.isCovered("files.example.com", exact, emptySet()))
-        assertTrue(
-            DownloadApprovalPolicy.isCovered("files.example.com", exact, setOf("example.com")),
-        )
-        assertTrue(
-            DownloadApprovalPolicy.isCovered("deep.files.example.com", exact, setOf("example.com")),
-        )
-        assertFalse(
-            DownloadApprovalPolicy.isCovered("example.com.evil.com", exact, setOf("example.com")),
-        )
-        assertFalse(DownloadApprovalPolicy.isCovered("example.com", emptySet(), emptySet()))
-    }
-
-    @Test
-    fun hostListTextParsesAndReportsInvalid() {
-        val parsed = HostListText.parse(
-            "example.com\nhttps://www.wikipedia.org/wiki/X\n*.google.com\nnot a site\n\n# comment\nbad..host\nlocalhost:8080",
-        )
-        assertEquals(listOf("example.com", "wikipedia.org", "google.com", "localhost"), parsed.hosts)
-        assertEquals(listOf("google.com"), parsed.subdomainRoots)
-        assertEquals(listOf("not a site", "bad..host"), parsed.invalid)
-        val text = HostListText.format(
-            setOf("example.com", "www.example.com", "google.com", "www.google.com"),
-            setOf("google.com"),
-        )
-        assertEquals("example.com\n*.google.com", text)
-    }
-
-    @Test
     fun mediaTapRelativePointVariesInsideElement() {
         val points = (1..50).map {
             mediaTapRelativePoint(

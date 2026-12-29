@@ -148,13 +148,33 @@ class WebToolsTest {
         }
 
         val sensitiveDetails = mutableListOf<String>()
-        override suspend fun requestSensitiveApproval(
+        val ordinaryGateCalls = mutableListOf<String>()
+        override suspend fun requestClickOrSendApproval(
+            ctx: com.example.byokchat.browser.ActionContext,
             actionLabel: String,
             detail: String,
         ): ApprovalOutcome {
-            sensitiveCalls += actionLabel
-            sensitiveDetails += detail
-            return sensitiveAnswer
+            val fixed = com.example.byokchat.browser
+                .FixedAskClassifier.classify(ctx)
+            val action = com.example.byokchat.browser
+                .FixedAskClassifier.siteActionFor(ctx)
+            return when {
+                fixed != null -> {
+                    sensitiveCalls += actionLabel
+                    sensitiveDetails += detail
+                    sensitiveAnswer
+                }
+                action ==
+                    com.example.byokchat.browser.SiteAction.SEND -> {
+                    sendApprovalCalls += ctx.host to actionLabel
+                    sendApprovalDetails += detail
+                    sendApprovalAnswer
+                }
+                else -> {
+                    ordinaryGateCalls += actionLabel
+                    ApprovalOutcome.Approved
+                }
+            }
         }
 
         val fillApprovalDetails = mutableListOf<String>()
@@ -162,26 +182,44 @@ class WebToolsTest {
             mutableListOf<List<com.example.byokchat.browser.FillApprovalItem>>()
         var fieldRules: List<com.example.byokchat.browser.FieldFillingRule> =
             emptyList()
-        var fillGranted: Boolean = false
+        var fillThisSite: Boolean = false
         var focused: com.example.byokchat.browser.FieldIdentity? = null
         val uploadCalls = mutableListOf<Pair<String, Int?>>()
 
         override suspend fun requestFillApproval(
             host: String,
-            actionLabel: String,
-            detail: String,
             items: List<com.example.byokchat.browser.FillApprovalItem>,
-            formApproval: Boolean,
+            formPreApproved: Boolean,
         ): ApprovalOutcome {
-            fillApprovalCalls += Triple(host, actionLabel, formApproval)
-            fillApprovalDetails += detail
             fillApprovalItems += items
+            val never = items.any { item ->
+                fieldRules.any { rule ->
+                    rule.action == com.example.byokchat.browser
+                        .FieldRuleAction.NEVER_FILL &&
+                        rule.matches(item.identity)
+                }
+            }
+            if (never) {
+                return ApprovalOutcome.SystemDenied(
+                    "A field filling rule says never fill " +
+                        "fields like this.",
+                )
+            }
+            val ask = items.any { item ->
+                fieldRules.any { rule ->
+                    rule.action == com.example.byokchat.browser
+                        .FieldRuleAction.ASK_EVERY_TIME &&
+                        rule.matches(item.identity)
+                }
+            }
+            if (!ask && !formPreApproved && fillThisSite) {
+                return ApprovalOutcome.Approved
+            }
+            fillApprovalCalls += Triple(host, "", formPreApproved)
             return fillApprovalAnswer
         }
 
         override fun fieldFillingRules() = fieldRules
-
-        override fun hasFillGrant(host: String): Boolean = fillGranted
 
         override suspend fun focusedField() = focused
 
@@ -191,15 +229,6 @@ class WebToolsTest {
         }
 
         val sendApprovalDetails = mutableListOf<String>()
-        override suspend fun requestSendApproval(
-            host: String,
-            actionLabel: String,
-            detail: String,
-        ): ApprovalOutcome {
-            sendApprovalCalls += host to actionLabel
-            sendApprovalDetails += detail
-            return sendApprovalAnswer
-        }
 
         override suspend fun fill(ref: Int, text: String): Snapshot {
             batchEvents += "fill$ref"
@@ -313,6 +342,8 @@ class WebToolsTest {
             verdictClean: Boolean,
             reason: String?,
             code: String,
+            host: String,
+            scriptName: String?,
         ): ApprovalOutcome {
             approvalCalls += ApprovalCall(explanation, verdictClean, reason, code)
             return approvalAnswer
@@ -488,7 +519,7 @@ class WebToolsTest {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, label = "Email", type = "email")),
         )
-        gateway.fillGranted = true
+        gateway.fillThisSite = true
         val result = WebTools.executeFill(gateway, 1, "a@example.com")
         assertTrue(gateway.fillApprovalCalls.isEmpty())
         assertEquals(listOf(1 to "a@example.com"), gateway.fillCalls)
@@ -500,7 +531,7 @@ class WebToolsTest {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, label = "Email", type = "email")),
         )
-        gateway.fillGranted = true
+        gateway.fillThisSite = true
         gateway.fieldRules = listOf(
             com.example.byokchat.browser.FieldFillingRule(
                 "r1", "Email",
@@ -518,7 +549,7 @@ class WebToolsTest {
         val gateway = FakeGateway(
             refs = listOf(refEntry(1, label = "Email", type = "email")),
         )
-        gateway.fillGranted = true
+        gateway.fillThisSite = true
         gateway.fieldRules = listOf(
             com.example.byokchat.browser.FieldFillingRule(
                 "r1", "Email",
@@ -1061,10 +1092,11 @@ class WebToolsTest {
     }
 
     @Test
-    fun ordinaryClickDoesNotAsk() = runBlocking {
+    fun ordinaryClickUsesSiteClickGate() = runBlocking {
         val gateway = FakeGateway(refs = listOf(refEntry(1, role = "button", label = "Search")))
         WebTools.executeClick(gateway, 1)
         assertTrue(gateway.sensitiveCalls.isEmpty())
+        assertEquals(listOf("Search"), gateway.ordinaryGateCalls)
         assertEquals(listOf(1), gateway.clickCalls)
     }
 

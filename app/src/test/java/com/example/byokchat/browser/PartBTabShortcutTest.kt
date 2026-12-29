@@ -217,11 +217,6 @@ class PartBTabShortcutTest {
         return BrowserSession(
             vault = BrowserVault(MapVaultStore()),
             auditLog = BrowserAuditLog(dir),
-            hostPolicy = object : BrowserHostPolicy {
-                override fun isApproved(host: String) = true
-                override fun setApproved(host: String, approved: Boolean) {}
-                override fun approvedHosts(): Set<String> = emptySet()
-            },
             driverFactory = { HistoryDriver() },
             scope = CoroutineScope(Dispatchers.Default),
             autoTickTimer = false,

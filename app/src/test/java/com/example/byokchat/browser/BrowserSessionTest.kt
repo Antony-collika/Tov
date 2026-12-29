@@ -34,16 +34,6 @@ private class FakeVaultStore : BrowserVaultStore {
     override fun keys(): Set<String> = map.keys.toSet()
 }
 
-private class FakeHostPolicy : BrowserHostPolicy {
-    val approved = mutableSetOf<String>()
-    override fun isApproved(host: String): Boolean = host in approved
-    override fun setApproved(host: String, approved: Boolean) {
-        if (approved) this.approved.add(host) else this.approved.remove(host)
-    }
-
-    override fun approvedHosts(): Set<String> = approved.toSet()
-}
-
 private class FakeDriver : BrowserDriver {
     var pageElements: List<DistilledElement> = listOf(
         DistilledElement(
@@ -256,7 +246,6 @@ private fun usernameEl() = DistilledElement(
 class BrowserSessionTest {
 
     private val fakeDriver = FakeDriver()
-    private val fakePolicy = FakeHostPolicy()
     private val vault = BrowserVault(FakeVaultStore())
 
     private fun newSession(
@@ -271,7 +260,6 @@ class BrowserSessionTest {
         return BrowserSession(
             vault = vault,
             auditLog = BrowserAuditLog(dir),
-            hostPolicy = fakePolicy,
             driverFactory = { fakeDriver },
             userScriptStore = userScriptStore,
             scope = CoroutineScope(Dispatchers.Default),
@@ -286,7 +274,14 @@ class BrowserSessionTest {
     }
 
     private fun approveExample(session: BrowserSession) {
-        fakePolicy.approved += "example.com"
+        session.markAgentWebOnboardingDone()
+        session.updateSitePermissionProfile(
+            "example.com",
+            SiteModeChoice(
+                mode = SiteMode.RELAXED,
+                includeSubdomains = true,
+            ),
+        )
     }
 
     @Test
@@ -786,15 +781,23 @@ class BrowserSessionTest {
         }
 
     @Test
-    fun `site approval once lets this task through and is remembered for the task`() = runBlocking {
+    fun `onboarding then site mode lets this task through and is remembered`() = runBlocking {
         val session = newSession()
         session.startTask("browse a new site")
         val job = launch { session.navigate("https://newsite.example") }
         delay(200)
+        assertNotNull(session.pendingOnboarding.value)
+        session.resolveOnboarding(null)
+        delay(200)
         val pending = session.pendingSiteApproval.value
         assertNotNull(pending)
         assertEquals("newsite.example", pending?.host)
-        session.resolveSiteApproval(SiteApproval.ApprovedOnce)
+        session.resolveSiteApproval(
+            SiteModeChoice(
+                mode = SiteMode.BALANCED,
+                includeSubdomains = true,
+            ),
+        )
         withTimeoutOrNull(2000) { job.join() }
         assertTrue(job.isCompleted)
         assertTrue(fakeDriver.loads.contains("https://newsite.example"))
@@ -807,13 +810,114 @@ class BrowserSessionTest {
     fun `site approval denied navigates nowhere`() = runBlocking {
         val session = newSession()
         session.startTask("browse")
+        session.markAgentWebOnboardingDone()
         val job = launch { session.navigate("https://newsite.example") }
         delay(200)
         assertNotNull(session.pendingSiteApproval.value)
-        session.resolveSiteApproval(SiteApproval.Denied)
+        session.resolveSiteApproval(null)
         withTimeoutOrNull(2000) { job.join() }
         assertTrue(job.isCompleted)
         assertFalse(fakeDriver.loads.contains("https://newsite.example"))
+    }
+
+    @Test
+    fun `strict once asks every time and block never asks`() =
+        runBlocking {
+            val session = newSession()
+            session.markAgentWebOnboardingDone()
+            session.startTask("gate test")
+            session.updateSitePermissionProfile(
+                "example.com",
+                SiteModeChoice(
+                    mode = SiteMode.CUSTOM,
+                    customLevels = SiteModeTable.levels(
+                        SiteMode.STRICT,
+                    ) + (SiteAction.DOWNLOAD to
+                        PermissionLevel.BLOCK),
+                    includeSubdomains = true,
+                ),
+            )
+            repeat(2) {
+                val job = async {
+                    session.gateSiteAction(
+                        "example.com", SiteAction.UPLOAD,
+                        "Upload a file", "File: a.txt",
+                        "The file is sent to the site.",
+                    )
+                }
+                delay(150)
+                assertNotNull(session.pendingSensitiveApproval.value)
+                session.resolveSensitiveApproval(true)
+                assertTrue(job.await().outcome.isApproved)
+            }
+            val blocked = session.gateSiteAction(
+                "example.com", SiteAction.DOWNLOAD,
+                "Download a file", "File: a.txt",
+                "The file is saved on this phone.",
+            )
+            assertFalse(blocked.outcome.isApproved)
+            assertNull(session.pendingSensitiveApproval.value)
+        }
+
+    @Test
+    fun `field rules beat fill mode both ways`() = runBlocking {
+        val session = newSession()
+        session.markAgentWebOnboardingDone()
+        session.startTask("field rule test")
+        session.updateSitePermissionProfile(
+            "example.com",
+            SiteModeChoice(
+                mode = SiteMode.CUSTOM,
+                customLevels = SiteModeTable.levels(
+                    SiteMode.BALANCED,
+                ) + (SiteAction.FILL to PermissionLevel.BLOCK),
+                includeSubdomains = true,
+            ),
+        )
+        session.saveFieldFillingRule(
+            FieldFillingRule(
+                "r-allow", "Email",
+                FieldRuleAction.ALLOW_ON_APPROVED_SITES,
+            ),
+        )
+        val email = listOf(
+            FillApprovalItem(FieldIdentity(label = "Email"), "fill"),
+        )
+        assertTrue(
+            session.requestFillApproval(
+                "example.com", email, formPreApproved = false,
+            ).isApproved,
+        )
+        assertNull(session.pendingSensitiveApproval.value)
+
+        session.saveFieldFillingRule(
+            FieldFillingRule(
+                "r-ask", "Name",
+                FieldRuleAction.ASK_EVERY_TIME,
+            ),
+        )
+        session.updateSitePermissionProfile(
+            "example.com",
+            SiteModeChoice(
+                mode = SiteMode.RELAXED,
+                includeSubdomains = true,
+            ),
+        )
+        val job = async {
+            session.requestFillApproval(
+                "example.com",
+                listOf(
+                    FillApprovalItem(
+                        FieldIdentity(label = "Name"), "fill",
+                    ),
+                ),
+                formPreApproved = false,
+            )
+        }
+        delay(150)
+        assertNotNull(session.pendingSensitiveApproval.value)
+        session.resolveSensitiveApproval(true)
+        assertTrue(job.await().isApproved)
     }
 
     @Test

@@ -262,6 +262,65 @@ class PasswordManagerTest {
     }
 
     @Test
+    fun loginSuccessFiresEvenWhenSaveOfferIsSilent() {
+        val successes = mutableListOf<String>()
+        controller.onLoginSuccess = { _, host, _ ->
+            successes += host
+        }
+        settings = BrowserSettings(offerToSavePasswords = false)
+        controller.onCandidate(candidate())
+        controller.onFormState(
+            formState(
+                hasPasswordForm = false,
+                url = "https://example.com/home",
+            ),
+            incognito = false,
+        )
+        assertNull(controller.box("tab1"))
+        assertEquals(listOf("example.com"), successes)
+
+        settings = BrowserSettings()
+        vault.saveLogin("example.com", "alice", "secret")
+        controller.onCandidate(candidate())
+        controller.onFormState(
+            formState(
+                hasPasswordForm = false,
+                url = "https://example.com/home",
+            ),
+            incognito = false,
+        )
+        assertNull(controller.box("tab1"))
+        assertEquals(2, successes.size)
+
+        controller.noteHarnessFill(
+            "tab1", "example.com", "alice", "secret",
+        )
+        controller.onCandidate(candidate())
+        controller.onFormState(
+            formState(
+                hasPasswordForm = false,
+                url = "https://example.com/home",
+            ),
+            incognito = false,
+        )
+        assertEquals(3, successes.size)
+
+        controller.onCandidate(candidate(password = "wrong"))
+        controller.onFormState(
+            formState(hasError = true),
+            incognito = false,
+        )
+        controller.onFormState(
+            formState(
+                hasPasswordForm = false,
+                url = "https://example.com/home",
+            ),
+            incognito = false,
+        )
+        assertEquals(3, successes.size)
+    }
+
+    @Test
     fun changedPasswordOffersUpdateAndNeverSticksPerSite() {
         vault.saveLogin("example.com", "alice", "old")
         controller.onCandidate(candidate(password = "new"))

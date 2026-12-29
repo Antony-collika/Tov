@@ -54,9 +54,13 @@ class BrowserChromeLogicTest {
         assertTrue(allTitles.none { it.contains("Diagnostics") })
         assertTrue("Agent log" in allTitles)
         assertTrue("Action checker" !in allTitles)
-        assertTrue(
-            BrowserSettingsPage.AGENT_ACTION_CHECKER in
-                BrowserSettingsHierarchy.agentPermissionPages,
+        assertEquals(
+            listOf(
+                BrowserSettingsPage.AGENT_SITES,
+                BrowserSettingsPage.AGENT_FIELD_RULES,
+                BrowserSettingsPage.SAVED_SCRIPTS,
+            ),
+            BrowserSettingsHierarchy.agentPermissionPages,
         )
         assertTrue(
             BrowserSettingsPage.SAVED_SCRIPTS in
@@ -319,5 +323,33 @@ class BrowserChromeLogicTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun minimizedApprovalKeepsSelectionAndOffset() {
+        val state = MinimizedApprovalState()
+        val choice = SiteModeChoiceState(
+            com.example.byokchat.browser.SiteMode.BALANCED,
+            null,
+            true,
+        )
+        choice.selectedMode =
+            com.example.byokchat.browser.SiteMode.STRICT
+        choice.includeSubdomains = false
+        choice.modifying = true
+        state.minimize("site-1")
+        state.offsetX = 40f
+        state.offsetY = -80f
+        assertTrue(state.isMinimized("site-1"))
+        state.restore("site-1")
+        assertFalse(state.isMinimized("site-1"))
+        assertEquals(
+            com.example.byokchat.browser.SiteMode.STRICT,
+            choice.selectedMode,
+        )
+        assertFalse(choice.includeSubdomains)
+        assertTrue(choice.modifying)
+        assertEquals(40f, state.offsetX)
+        assertEquals(-80f, state.offsetY)
     }
 }

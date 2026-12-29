@@ -28,12 +28,6 @@ private class DiscardFakeVaultStore : BrowserVaultStore {
     override fun keys(): Set<String> = map.keys.toSet()
 }
 
-private class DiscardFakeHostPolicy : BrowserHostPolicy {
-    override fun isApproved(host: String): Boolean = true
-    override fun setApproved(host: String, approved: Boolean) = Unit
-    override fun approvedHosts(): Set<String> = emptySet()
-}
-
 private class DiscardFakeDriver : BrowserDriver {
     var pageUrl = ""
     var destroyed = false
@@ -104,8 +98,7 @@ class TabDiscardSessionTest {
         val session = BrowserSession(
             vault = BrowserVault(DiscardFakeVaultStore()),
             auditLog = BrowserAuditLog(dir),
-            hostPolicy = DiscardFakeHostPolicy(),
-            driverFactory = { DiscardFakeDriver().also { drivers += it } },
+                        driverFactory = { DiscardFakeDriver().also { drivers += it } },
             scope = CoroutineScope(Dispatchers.Default),
             autoTickTimer = false,
             settleTimeoutMs = 2_000L,
