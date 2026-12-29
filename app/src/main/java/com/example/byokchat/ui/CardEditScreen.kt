@@ -77,6 +77,7 @@ import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
 import com.example.byokchat.chat.SubAgentRunner
+import com.example.byokchat.tools.ToolAudience
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -640,11 +641,16 @@ fun CardEditScreen(
                                 onSelectionChange = { selectedUids = it },
                                 onDismiss = { showToolPicker = false },
                                 isMain = true,
+                                blockedReasons = container.registry.all.mapNotNull { tool ->
+                                    container.registry.offerBlockReason(tool, ToolAudience.MAIN)
+                                        ?.let { tool.uid to it }
+                                }.toMap(),
                             )
                         }
+                        val effectiveUids = container.registry.effectiveMainToolUids(selectedUids).toSet()
                         val namesByUid = container.registry.all.associate { it.uid to it.defaultName }
                         Text(
-                            toolSelectionSummary(selectedUids, namesByUid),
+                            toolSelectionSummary(effectiveUids, namesByUid),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

@@ -168,10 +168,11 @@ fun ToolPickerSheet(
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     isMain: Boolean,
+    blockedReasons: Map<String, String> = emptyMap(),
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        ToolPickerBody(tools, selected, onSelectionChange, onDismiss, isMain)
+        ToolPickerBody(tools, selected, onSelectionChange, onDismiss, isMain, blockedReasons)
     }
 }
 
@@ -183,17 +184,18 @@ private fun ToolPickerBody(
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     isMain: Boolean,
+    blockedReasons: Map<String, String>,
 ) {
     var query by remember { mutableStateOf("") }
     var groupFilter by remember { mutableStateOf<ToolGroup?>(null) }
     var selectedOnly by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val q = query.trim()
-    val lockedOffUids: Set<String> = if (isMain) {
+    val lockedOffUids: Set<String> = (if (isMain) {
         setOf(SubAgentTools.WAKE_TOOL_UID, SubAgentRunner.SEND_TOOL_UID)
     } else {
         setOf(SubAgentTools.STOP_TOOL_UID, AskUserTools.ASK_USER_TOOL_UID)
-    }
+    }) + blockedReasons.keys
     val toolUids = tools.map { it.uid }
     val toggleableUids = toolUids - lockedOffUids
     val effectiveSelected = selected - lockedOffUids
@@ -310,8 +312,9 @@ private fun ToolPickerBody(
                                 if (locked) {
                                     Toast.makeText(
                                         context,
-                                        if (isMain) "Only sub-agents can use this tool"
-                                        else "Only Main can use this tool",
+                                        blockedReasons[tool.uid]
+                                            ?: if (isMain) "Only sub-agents can use this tool"
+                                            else "Only Main can use this tool",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 } else {
@@ -329,7 +332,8 @@ private fun ToolPickerBody(
                                 color = if (locked) lockedColor else MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                info.description,
+                                blockedReasons[tool.uid]?.let { "${info.description} · $it" }
+                                    ?: info.description,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (locked) lockedColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -1,10 +1,7 @@
 package com.example.byokchat.data
 
-import com.example.byokchat.ai.ToolDef
-import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.SystemPart
 import com.example.byokchat.chat.SystemSource
-import com.example.byokchat.tools.SubAgentTools
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -34,7 +31,6 @@ data class RequestCard(
 ) {
     fun effectiveSelectedToolUids(allUids: List<String>): List<String> =
         (selectedToolUids ?: allUids).distinct()
-            .filter { it != SubAgentTools.WAKE_TOOL_UID && it != SubAgentRunner.SEND_TOOL_UID }
     fun displayName(): String = when (kind) {
         CardKind.METADATA -> "Metadata"
         CardKind.SYSTEM -> label.ifBlank { "System" }
@@ -98,6 +94,24 @@ data class RequestLayout(val cards: List<RequestCard>) {
     fun systemCard(): RequestCard? = cards.firstOrNull { it.kind == CardKind.SYSTEM }
     fun timeCard(): RequestCard? = cards.firstOrNull { it.kind == CardKind.TIME }
     fun toolsCard(): RequestCard? = cards.firstOrNull { it.kind == CardKind.TOOLS }
+
+    fun safeEffectiveLayout(systemPrompt: String): RequestLayout {
+        if (isValid()) return this
+        val storedTools = cards.filter { it.kind == CardKind.TOOLS }
+        val selected = when {
+            storedTools.isEmpty() || storedTools.any { !it.enabled } -> emptyList()
+            storedTools.any { it.selectedToolUids == null } &&
+                storedTools.all { it.selectedToolUids == null } -> null
+            else -> storedTools.mapNotNull { it.selectedToolUids }
+                .reduceOrNull { acc, uids -> acc.intersect(uids.toSet()).toList() }
+                ?: emptyList()
+        }
+        val fallback = defaultLayout(systemPrompt)
+        return fallback.copy(cards = fallback.cards.map { card ->
+            if (card.kind == CardKind.TOOLS) card.copy(selectedToolUids = selected) else card
+        })
+    }
+
     fun historyCard(): RequestCard? = cards.firstOrNull { it.kind == CardKind.HISTORY }
     fun lastTurnCard(): RequestCard? = cards.firstOrNull { it.kind == CardKind.LAST_TURN }
 
@@ -176,8 +190,4 @@ data class RequestLayout(val cards: List<RequestCard>) {
         return copy(cards = cards) to errors
     }
 
-    fun effectiveToolDefs(defs: List<ToolDef>): List<ToolDef> {
-        if (toolsCard()?.enabled == false) return emptyList()
-        return defs
-    }
 }

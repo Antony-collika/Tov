@@ -243,11 +243,11 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         }
         app.layoutStore.setFileErrors(fileErrors)
         val selectedUids = layout.toolsCard()?.takeIf { it.enabled }?.effectiveSelectedToolUids(app.registry.all.map { it.uid }).orEmpty()
-        val defsForUids = app.registry.definitionsForUids(selectedUids)
+        val defsForUids = app.registry.definitionsForMain(selectedUids)
         val exposed = defsForUids.map { (uid, def) ->
             com.example.byokchat.tools.ParsedTool(uid, def.name, def.description)
         }
-        val toolDefs = layout.effectiveToolDefs(app.registry.definitions(exposed))
+        val toolDefs = defsForUids.map { it.second }
         val system = layout.systemText(vars)
         val budget = ContextBuilder.budget(
             cfg, modelName, system,

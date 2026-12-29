@@ -34,7 +34,7 @@ class ToolRegistry(
     var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = orderToolsForOffer(FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, allTools = { all }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
+    val all: List<Tool> = orderToolsForOffer(FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, grantableTools = { all.filter { mode(it) != ToolMode.OFF } }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
                 it.session, it.interpreter, it.vault, it.audit,
                 userScripts = it.userScripts
                     ?: com.example.byokchat.browser.InMemoryUserScriptStore(),
@@ -102,18 +102,6 @@ class ToolRegistry(
 
     fun hasEnabledWorkspaceTools(): Boolean = all.any { it.needsWorkspace && mode(it) != ToolMode.OFF }
 
-    override suspend fun definitions(exposed: List<ParsedTool>?): List<ToolDef> {
-        withContext(Dispatchers.IO) { env.fs.refreshIfStale() }
-        return if (exposed == null) {
-            emptyList()
-        } else {
-            exposed.mapNotNull { parsed ->
-                val tool = byUid[parsed.uid] ?: return@mapNotNull null
-                if (!isAvailable(tool)) null else ToolDef(parsed.name, effectiveDescription(tool), effectiveSchema(tool))
-            }
-        }
-    }
-
     override fun uidForName(name: String, exposed: List<ParsedTool>?): String? =
         if (exposed != null) exposed.firstOrNull { it.name == name }?.uid
         else all.firstOrNull { it.defaultName == name }?.uid
@@ -123,19 +111,48 @@ class ToolRegistry(
 
     override fun allUids(): List<String> = all.map { it.uid }
 
-    override fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>> {
-        val wanted = uids.toSet()
-        return all.filter { it.uid in wanted && isAvailable(it) }
-            .map { it.uid to ToolDef(it.defaultName, effectiveDescription(it), effectiveSchema(it)) }
+    fun effectiveMainToolUids(selectedUids: Collection<String>): List<String> =
+        ToolOfferGate.effectiveUids(
+            allUids = all.map { it.uid },
+            selectedUids = selectedUids,
+            audience = ToolAudience.MAIN,
+            modeForUid = { uid -> byUid[uid]?.let(::mode) ?: ToolMode.OFF },
+            availableForUid = { uid -> byUid[uid]?.let(::isAvailable) ?: false },
+        )
+
+    fun effectiveSubToolUids(selectedUids: Collection<String>, workspaceFolder: String): List<String> =
+        ToolOfferGate.effectiveUids(
+            allUids = all.map { it.uid },
+            selectedUids = selectedUids,
+            audience = ToolAudience.SUB,
+            modeForUid = { uid -> byUid[uid]?.let(::mode) ?: ToolMode.OFF },
+            availableForUid = { uid -> byUid[uid]?.let(::isAvailable) ?: false },
+            needsWorkspaceForUid = { uid -> byUid[uid]?.needsWorkspace ?: false },
+            hasWorkspaceFolder = workspaceFolder.isNotBlank(),
+        )
+
+    fun offerBlockReason(tool: Tool, audience: ToolAudience): String? = when {
+        tool.uid in ToolOfferGate.excludedFor(audience) ->
+            if (audience == ToolAudience.MAIN) "Only sub-agents can use this tool" else "Only Main can use this tool"
+        mode(tool) == ToolMode.OFF -> "Off in Manage tools"
+        !isAvailable(tool) -> "Not available right now"
+        else -> null
     }
 
-    override fun definitionsForAgent(agent: com.example.byokchat.chat.SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> {
+    override suspend fun definitionsForMain(selectedUids: List<String>): List<Pair<String, ToolDef>> {
+        withContext(Dispatchers.IO) { env.fs.refreshIfStale() }
+        return effectiveMainToolUids(selectedUids).mapNotNull { uid ->
+            byUid[uid]?.let { tool ->
+                tool.uid to ToolDef(tool.defaultName, effectiveDescription(tool), effectiveSchema(tool))
+            }
+        }
+    }
+
+    override suspend fun definitionsForSub(agent: com.example.byokchat.chat.SubAgentConfig): List<Pair<String, ToolDef>> {
+        withContext(Dispatchers.IO) { env.fs.refreshIfStale() }
         val folder = agent.workspaceFolder.trim()
-        val wanted = uids.toSet()
-        return all.filter { it.uid in wanted && isAvailable(it) }
-            .filterNot { folder.isEmpty() && it.needsWorkspace }
-            .filterNot { it.uid == AskUserTools.ASK_USER_TOOL_UID }
-            .map { tool ->
+        return effectiveSubToolUids(agent.toolUids, folder).mapNotNull { uid ->
+            byUid[uid]?.let { tool ->
                 val def = ToolDef(tool.defaultName, effectiveDescription(tool), effectiveSchema(tool))
                 if (folder.isEmpty() || !tool.needsWorkspace) tool.uid to def
                 else tool.uid to ToolDef(
@@ -144,6 +161,7 @@ class ToolRegistry(
                     jailJson(def.schema) as JsonObject,
                 )
             }
+        }
     }
 
     private fun jailJson(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (element) {

@@ -29,7 +29,7 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
 
     private fun effectiveOf(layout: RequestLayout): RequestLayout {
         if (layout.isValid()) return layout
-        return RequestLayout.defaultLayout(currentSystemText(layout))
+        return layout.safeEffectiveLayout(currentSystemText(layout))
     }
 
     private fun errorOf(layout: RequestLayout): String? = layout.validate().firstOrNull()

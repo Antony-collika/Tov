@@ -22,7 +22,7 @@ object SubAgentTools {
         subRunner: () -> SubAgentRunner?,
         teamProvider: () -> List<SubAgentConfig> = { emptyList() },
         agentStore: () -> SubAgentStore? = { null },
-        allTools: () -> List<Tool> = { emptyList() },
+        grantableTools: () -> List<Tool> = { emptyList() },
         requestMainWakeText: () -> ((String, String) -> Unit)? = { null },
     ): List<Tool> = listOf(
         Tool(
@@ -131,7 +131,7 @@ object SubAgentTools {
                 systemPrompt = args.reqStr("system_prompt"),
                 workspaceFolder = args.str("workspace_folder") ?: "",
                 tools = args.strList("tools") ?: throw ToolException("Missing parameter 'tools'."),
-                availableTools = allTools().filter { it.uid != STOP_TOOL_UID && it.uid != AskUserTools.ASK_USER_TOOL_UID }
+                availableTools = grantableTools().filter { it.uid != STOP_TOOL_UID && it.uid != AskUserTools.ASK_USER_TOOL_UID }
                     .map { it.uid to it.defaultName },
                 existingIds = store.team.value.agents.map { it.id }.toSet(),
             )

@@ -17,6 +17,38 @@ enum class ToolGroup(val label: String) {
     FILES("Files & folders"), TEXT("Text files"), DATA("Data processing"), DAILY("Daily tools"), AGENTS("Agents"), MEDIA("Internet access"), WEB("Web browser")
 }
 
+enum class ToolAudience { MAIN, SUB }
+
+object ToolOfferGate {
+    private val mainExcluded = setOf("sub.wake", "sub.send")
+    private val subExcluded = setOf("sub.stop", "ask.user")
+
+    fun excludedFor(audience: ToolAudience): Set<String> = when (audience) {
+        ToolAudience.MAIN -> mainExcluded
+        ToolAudience.SUB -> subExcluded
+    }
+
+    fun effectiveUids(
+        allUids: List<String>,
+        selectedUids: Collection<String>,
+        audience: ToolAudience,
+        modeForUid: (String) -> ToolMode,
+        availableForUid: (String) -> Boolean,
+        needsWorkspaceForUid: (String) -> Boolean = { false },
+        hasWorkspaceFolder: Boolean = true,
+    ): List<String> {
+        val selected = selectedUids.toSet()
+        val excluded = excludedFor(audience)
+        return allUids.filter { uid ->
+            uid in selected &&
+                uid !in excluded &&
+                modeForUid(uid) != ToolMode.OFF &&
+                availableForUid(uid) &&
+                (hasWorkspaceFolder || !needsWorkspaceForUid(uid))
+        }
+    }
+}
+
 fun orderToolsForOffer(tools: List<Tool>): List<Tool> =
     tools.sortedWith(compareBy({ it.group.ordinal }, { internetAccessRank(it) }))
 

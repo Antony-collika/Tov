@@ -77,6 +77,7 @@ class SubAgentRunner(
     private val historySync: HistorySync? = null,
     private val browserNarration: BrowserNarrationGate? = null,
     private val activityStatus: AgentActivityStatus? = null,
+    private val currentAgent: ((String) -> SubAgentConfig?)? = null,
 ) {
     companion object {
         const val SEND_TOOL_UID = "sub.send"
@@ -273,9 +274,6 @@ class SubAgentRunner(
                 status = SubRunStatus.FAILED
                 error = "No model is selected."
             } else if (status != SubRunStatus.FAILED && cfg != null) {
-                val defs = tools.definitionsForAgent(agent, agent.toolUids)
-                val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) }
-                val toolDefs = defs.map { it.second }
                 val system = agent.systemPrompt
                 val subMessages = mutableListOf<AiMessage>()
                 if (agent.historyVisibility == HistoryVisibility.SEES_HISTORY) {
@@ -291,6 +289,12 @@ class SubAgentRunner(
                 val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, startedAt)
                 withContext(subJob) {
                     while (true) {
+                    val liveAgent = if (currentAgent == null) agent
+                        else currentAgent(agent.id)?.takeIf { it.enabled }
+                            ?: agent.copy(toolUids = emptyList())
+                    val defs = tools.definitionsForSub(liveAgent)
+                    val exposed = defs.map { (uid, def) -> ParsedTool(uid, def.name, def.description) }
+                    val toolDefs = defs.map { it.second }
                     val compactedMessages = ContextBuilder.compactOldScreenshots(subMessages)
                     if (compactedMessages != subMessages) {
                         subMessages.clear()
@@ -378,7 +382,8 @@ class SubAgentRunner(
                         val callUid = call.uid ?: tools.uidForName(call.name, exposed)
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {
-                            if (call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) {
+                            if ((call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) &&
+                                exposed.any { it.uid == SEND_TOOL_UID }) {
                                 val statusId = activityStatus?.begin(
                                     call.id, conversationId, agent.id, SEND_TOOL_NAME,
                                     turnId = turnId,

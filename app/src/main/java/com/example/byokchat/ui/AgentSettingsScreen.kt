@@ -69,6 +69,7 @@ import com.example.byokchat.chat.SubAgentConfig
 import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
+import com.example.byokchat.tools.ToolAudience
 import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
@@ -265,10 +266,11 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         providers.firstOrNull { it.id == pid }?.let { "${it.name} — $m" } ?: "$pid — $m"
     } ?: "Follow Main's model"
 
-    val toolLabel = when (toolUids.size) {
+    val effectiveToolCount = container.registry.effectiveSubToolUids(toolUids, workspaceFolder).size
+    val toolLabel = when (effectiveToolCount) {
         0 -> "No tools"
         1 -> "1 tool"
-        else -> "${toolUids.size} tools"
+        else -> "$effectiveToolCount tools"
     }
     val roundCap = roundCapText.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP
     val tokenBudget = tokenBudgetText.toIntOrNull() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET
@@ -466,6 +468,10 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 onSelectionChange = { toolUids = it },
                 onDismiss = { openSheet = null },
                 isMain = false,
+                blockedReasons = pickableTools.mapNotNull { tool ->
+                    container.registry.offerBlockReason(tool, ToolAudience.SUB)
+                        ?.let { tool.uid to it }
+                }.toMap(),
             )
             AgentSettingsSheet.LIMITS -> RunLimitsSheet(
                 roundCapText = roundCapText,

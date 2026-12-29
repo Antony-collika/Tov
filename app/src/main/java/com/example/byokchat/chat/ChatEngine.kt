@@ -21,7 +21,6 @@ import com.example.byokchat.data.ProviderType
 import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
-import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.util.ModelTimeBudget
@@ -265,13 +264,12 @@ class ChatEngine(
                 layoutStore?.setFileErrors(fileErrors)
                 val selectedUids = if (repair == RepairMode.NO_TOOLS) emptyList()
                 else layout.toolsCard()?.takeIf { it.enabled }?.effectiveSelectedToolUids(tools.allUids()).orEmpty()
-                    .filter { it != SubAgentTools.WAKE_TOOL_UID }
-                val defsForUids = tools.definitionsForUids(selectedUids)
+                val defsForUids = tools.definitionsForMain(selectedUids)
                 exposed = defsForUids.map { (uid, def) ->
                     com.example.byokchat.tools.ParsedTool(uid, def.name, def.description)
                 }
                 val toolDefs = if (repair == RepairMode.NO_TOOLS) emptyList()
-                else layout.effectiveToolDefs(tools.definitions(exposed))
+                else defsForUids.map { it.second }
                 val system = layout.systemText(vars)
                 val budget = ContextBuilder.budget(
                     cfg, model, system,

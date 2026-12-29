@@ -125,7 +125,7 @@ class AppContainer(val context: Context) {
     val notifier = ChatNotifier(context)
     val layoutStore = RequestLayoutStore(context, settings)
     val historySync = HistorySync(context, db, fs)
-    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration, activityStatus = agentActivity)
+    val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration, activityStatus = agentActivity, currentAgent = { id -> agentStore.team.value.agents.firstOrNull { it.id == id } })
     val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration)
 
     val pendingConversation = MutableStateFlow<String?>(null)

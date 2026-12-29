@@ -16,14 +16,12 @@ data class ToolOutcome(
 )
 
 interface ToolRuntime {
-    suspend fun definitions(exposed: List<ParsedTool>? = null): List<ToolDef>
     suspend fun execute(call: AiToolCall, turnId: String, exposed: List<ParsedTool>? = null, conversationId: String? = null): ToolOutcome
     fun endTurn(turnId: String)
     fun endRun(runKey: String) {}
     fun uidForName(name: String, exposed: List<ParsedTool>? = null): String?
     fun nameForUid(uid: String, exposed: List<ParsedTool>? = null): String?
-    fun definitionsForUids(uids: List<String>): List<Pair<String, ToolDef>>
-    fun definitionsForAgent(agent: SubAgentConfig, uids: List<String>): List<Pair<String, ToolDef>> =
-        definitionsForUids(uids)
+    suspend fun definitionsForMain(selectedUids: List<String>): List<Pair<String, ToolDef>>
+    suspend fun definitionsForSub(agent: SubAgentConfig): List<Pair<String, ToolDef>>
     fun allUids(): List<String>
 }

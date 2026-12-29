@@ -1,9 +1,7 @@
 package com.example.byokchat.data
 
-import com.example.byokchat.ai.ToolDef
 import com.example.byokchat.chat.SystemPart
 import com.example.byokchat.chat.SystemSource
-import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,10 +10,6 @@ import org.junit.Test
 
 class RequestLayoutTest {
 
-    private fun defs() = listOf(
-        ToolDef("current_time", "Get the current date and time", buildJsonObject {}),
-        ToolDef("calculator", "Evaluate a math expression", buildJsonObject {}),
-    )
 
     @Test
     fun defaultLayoutReproducesTheOldRequest() {
@@ -82,16 +76,6 @@ class RequestLayoutTest {
     }
 
     @Test
-    fun timeCardOffKeepsTimeTool() {
-        val layout = RequestLayout.defaultLayout("x").copy(
-            cards = RequestLayout.defaultLayout("x").cards.map {
-                if (it.kind == CardKind.TIME) it.copy(enabled = false) else it
-            }
-        )
-        assertEquals(defs(), layout.effectiveToolDefs(defs()))
-    }
-
-    @Test
     fun timeCardOnAppendsTimeLineAtEndOfSystem() {
         val layout = RequestLayout.defaultLayout("Be helpful")
         val vars = mapOf("date" to "2026-11-10", "time" to "14:32")
@@ -139,25 +123,26 @@ class RequestLayoutTest {
     }
 
     @Test
-    fun toolsCardOffRemovesAllTools() {
+    fun invalidLayoutKeepsSavedToolSelection() {
         val layout = RequestLayout.defaultLayout("x").copy(
             cards = RequestLayout.defaultLayout("x").cards.map {
-                if (it.kind == CardKind.TOOLS) it.copy(enabled = false) else it
-            }
+                if (it.kind == CardKind.TOOLS) it.copy(selectedToolUids = listOf("time.now")) else it
+            } + RequestCard("free-1", CardKind.FREE, label = "Empty")
         )
-        assertEquals(emptyList<ToolDef>(), layout.effectiveToolDefs(defs()))
+        assertEquals(listOf("time.now"), layout.safeEffectiveLayout("x").toolsCard()?.selectedToolUids)
     }
 
     @Test
-    fun noTimeOrToolsCardKeepsTools() {
+    fun invalidLayoutWithoutToolsCardOffersNoTools() {
         val layout = RequestLayout(
             listOf(
                 RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = "x"),
                 RequestCard(RequestLayout.HISTORY_ID, CardKind.HISTORY),
                 RequestCard(RequestLayout.LAST_TURN_ID, CardKind.LAST_TURN),
+                RequestCard("free-1", CardKind.FREE, label = "Empty"),
             )
         )
-        assertEquals(defs(), layout.effectiveToolDefs(defs()))
+        assertEquals(emptyList<String>(), layout.safeEffectiveLayout("x").toolsCard()?.selectedToolUids)
     }
 
     @Test
@@ -234,20 +219,6 @@ class RequestLayoutTest {
     fun savedToolsSelectionIsKeptAsIs() {
         val card = RequestCard(RequestLayout.TOOLS_ID, CardKind.TOOLS, selectedToolUids = listOf("txt.read_set"))
         assertEquals(listOf("txt.read_set"), card.effectiveSelectedToolUids(listOf("time.now", "txt.read_set", "web.search")))
-    }
-
-    @Test
-    fun subOnlyToolsAreNeverOfferedToMain() {
-        val all = listOf("time.now", "sub.wake", "sub.send", "web.search")
-        assertEquals(
-            listOf("time.now", "web.search"),
-            RequestLayout.defaultLayout("x").toolsCard()?.effectiveSelectedToolUids(all),
-        )
-        val card = RequestCard(
-            RequestLayout.TOOLS_ID, CardKind.TOOLS,
-            selectedToolUids = listOf("sub.wake", "web.search", "sub.send"),
-        )
-        assertEquals(listOf("web.search"), card.effectiveSelectedToolUids(all))
     }
 
     @Test

@@ -152,7 +152,7 @@ fun RequestPanelScreen(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         ) {
                             Text(
-                                "Layout problem: $layoutError Sending with the default layout until you fix it.",
+                                "Layout problem: $layoutError Your saved tool choices stay in effect until you fix it.",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp),
                             )
@@ -184,7 +184,13 @@ fun RequestPanelScreen(
                             isLast = index == layout.cards.lastIndex,
                             summary = cardSummary(
                                 card, metadata, model, currentProvider,
-                                toolNames = container.registry.all.associate { it.uid to it.defaultName },
+                                toolNames = container.registry.effectiveMainToolUids(
+                                    card.takeIf { it.enabled }
+                                        ?.effectiveSelectedToolUids(container.registry.all.map { tool -> tool.uid })
+                                        .orEmpty(),
+                                ).associateWith { uid ->
+                                    container.registry.tool(uid)?.defaultName ?: uid
+                                },
                                 autoNameEnabled = autoNameEnabled,
                             ) { cardFileNames[it] ?: fileName(it) },
                             onToggle = { store.updateCard(card.id) { it.copy(enabled = !it.enabled) } },
@@ -366,12 +372,12 @@ private fun cardSummary(
     }
     CardKind.LAST_TURN -> "Your latest message and the tool round in progress. Always sent."
     CardKind.TOOLS -> {
-        val effective = card.effectiveSelectedToolUids(toolNames.keys.toList())
+        val effective = toolNames.keys.toList()
         when {
+            effective.isEmpty() ->
+                "No tools — nothing is offered to the model."
             card.selectedToolUids == null ->
                 "All ${effective.size} tools — tap Edit to choose fewer."
-            card.selectedToolUids.isEmpty() ->
-                "No tools — nothing is offered to the model."
             else -> {
                 val names = effective.map { toolNames[it] ?: it }
                 val noun = if (names.size == 1) "tool" else "tools"
