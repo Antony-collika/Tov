@@ -87,6 +87,13 @@ data class RequestLayout(val cards: List<RequestCard>) {
         )
 
         fun layoutFromSettings(systemPrompt: String): RequestLayout = defaultLayout(systemPrompt)
+
+        fun layoutWithNoTools(systemPrompt: String): RequestLayout {
+            val fallback = defaultLayout(systemPrompt)
+            return fallback.copy(cards = fallback.cards.map { card ->
+                if (card.kind == CardKind.TOOLS) card.copy(selectedToolUids = emptyList()) else card
+            })
+        }
     }
 
     fun card(id: String): RequestCard? = cards.firstOrNull { it.id == id }

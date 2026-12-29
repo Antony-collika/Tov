@@ -311,9 +311,9 @@ class SubAgentToolsTest {
     }
 
     private fun availableTools() = listOf(
-        "web.search" to "web_search",
-        "web.fetch" to "fetch_url",
-        "txt.read" to "read_text",
+        RecruitableTool("web.search", "web_search"),
+        RecruitableTool("web.fetch", "fetch_url"),
+        RecruitableTool("txt.read", "read_text", needsWorkspace = true),
     )
 
     private fun recruitConfig(

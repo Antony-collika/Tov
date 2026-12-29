@@ -80,7 +80,7 @@ class SubAgentRunner(
     private val currentAgent: ((String) -> SubAgentConfig?)? = null,
 ) {
     companion object {
-        const val SEND_TOOL_UID = "sub.send"
+        const val SEND_TOOL_UID = com.example.byokchat.tools.ToolOfferGate.SEND_TOOL_UID
         const val SEND_TOOL_NAME = "send_message"
 
         const val HISTORY_MESSAGES = 20
@@ -383,7 +383,7 @@ class SubAgentRunner(
                         browserNarration?.toolStarting(conversationId)
                         val outcome = try {
                             if ((call.name == SEND_TOOL_NAME || callUid == SEND_TOOL_UID) &&
-                                exposed.any { it.uid == SEND_TOOL_UID }) {
+                                exposed.any { it.uid == SEND_TOOL_UID } && !tools.isToolOff(SEND_TOOL_UID)) {
                                 val statusId = activityStatus?.begin(
                                     call.id, conversationId, agent.id, SEND_TOOL_NAME,
                                     turnId = turnId,

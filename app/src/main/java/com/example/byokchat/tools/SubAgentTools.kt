@@ -11,6 +11,8 @@ import com.example.byokchat.chat.decodeSubRunToolCalls
 import com.example.byokchat.data.SubRunEntity
 import kotlinx.serialization.json.JsonObject
 
+data class RecruitableTool(val uid: String, val name: String, val needsWorkspace: Boolean = false)
+
 object SubAgentTools {
     const val RECRUIT_TOOL_UID = "sub.recruit"
     const val DELEGATE_TOOL_UID = "sub.delegate"
@@ -131,8 +133,9 @@ object SubAgentTools {
                 systemPrompt = args.reqStr("system_prompt"),
                 workspaceFolder = args.str("workspace_folder") ?: "",
                 tools = args.strList("tools") ?: throw ToolException("Missing parameter 'tools'."),
-                availableTools = grantableTools().filter { it.uid != STOP_TOOL_UID && it.uid != AskUserTools.ASK_USER_TOOL_UID }
-                    .map { it.uid to it.defaultName },
+                availableTools = grantableTools()
+                    .filter { it.uid !in ToolOfferGate.excludedFor(ToolAudience.SUB) }
+                    .map { RecruitableTool(it.uid, it.defaultName, it.needsWorkspace) },
                 existingIds = store.team.value.agents.map { it.id }.toSet(),
             )
             store.addAgent(config).onFailure { throw ToolException(it.message ?: "Could not save the new agent.") }
@@ -330,7 +333,7 @@ object SubAgentTools {
         systemPrompt: String,
         workspaceFolder: String = "",
         tools: List<String>,
-        availableTools: List<Pair<String, String>>,
+        availableTools: List<RecruitableTool>,
         existingIds: Set<String>,
     ): SubAgentConfig {
         if (name.isBlank()) throw ToolException("recruit_teammate: 'name' is empty.")
@@ -338,11 +341,12 @@ object SubAgentTools {
         if (description.isBlank()) throw ToolException("recruit_teammate: 'description' is empty.")
         if (systemPrompt.isBlank()) throw ToolException("recruit_teammate: 'system_prompt' is empty.")
         if (tools.isEmpty()) throw ToolException("recruit_teammate: 'tools' is empty — pick at least one tool for the new agent.")
+        val grantable = availableTools.filter { workspaceFolder.isNotBlank() || !it.needsWorkspace }
         val resolved = tools.map { entry ->
-            availableTools.firstOrNull { (uid, toolName) -> uid == entry || toolName == entry }?.first
+            grantable.firstOrNull { it.uid == entry || it.name == entry }?.uid
                 ?: throw ToolException(
                     "recruit_teammate: unknown tool '$entry'. Available: " +
-                        availableTools.joinToString(", ") { it.second }.ifBlank { "(none)" } + ".",
+                        grantable.joinToString(", ") { it.name }.ifBlank { "(none)" } + ".",
                 )
         }
         val id = agentIdSlug(name)

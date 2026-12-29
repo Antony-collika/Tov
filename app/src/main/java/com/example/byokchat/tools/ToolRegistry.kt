@@ -34,7 +34,7 @@ class ToolRegistry(
     var subRunner: com.example.byokchat.chat.SubAgentRunner? = null
     var onMainWakeText: ((String, String) -> Unit)? = null
 
-    val all: List<Tool> = orderToolsForOffer(FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, grantableTools = { all.filter { mode(it) != ToolMode.OFF } }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
+    val all: List<Tool> = orderToolsForOffer(FsTools.build() + TextTools.build() + DataTools.build() + JsTools.build() + DailyTools.build() + WeatherTools.build() + YouTubeTools.build() + MediaTools.build() + SubAgentTools.build({ subRunner }, teamProvider, agentStore = agentStore, grantableTools = { all.filter { mode(it) != ToolMode.OFF && isAvailable(it) } }, requestMainWakeText = { onMainWakeText }) + (askUserBroker?.let { AskUserTools.build(it) } ?: emptyList()) + (browserDeps?.let { WebTools.build(
                 it.session, it.interpreter, it.vault, it.audit,
                 userScripts = it.userScripts
                     ?: com.example.byokchat.browser.InMemoryUserScriptStore(),
@@ -102,6 +102,9 @@ class ToolRegistry(
 
     fun hasEnabledWorkspaceTools(): Boolean = all.any { it.needsWorkspace && mode(it) != ToolMode.OFF }
 
+    override fun isToolOff(uid: String): Boolean =
+        byUid[uid]?.let { mode(it) == ToolMode.OFF } ?: true
+
     override fun uidForName(name: String, exposed: List<ParsedTool>?): String? =
         if (exposed != null) exposed.firstOrNull { it.name == name }?.uid
         else all.firstOrNull { it.defaultName == name }?.uid
@@ -131,11 +134,17 @@ class ToolRegistry(
             hasWorkspaceFolder = workspaceFolder.isNotBlank(),
         )
 
-    fun offerBlockReason(tool: Tool, audience: ToolAudience): String? = when {
+    fun offerBlockReason(
+        tool: Tool,
+        audience: ToolAudience,
+        workspaceFolder: String = "workspace",
+    ): String? = when {
         tool.uid in ToolOfferGate.excludedFor(audience) ->
             if (audience == ToolAudience.MAIN) "Only sub-agents can use this tool" else "Only Main can use this tool"
         mode(tool) == ToolMode.OFF -> "Off in Manage tools"
         !isAvailable(tool) -> "Not available right now"
+        audience == ToolAudience.SUB && tool.needsWorkspace && workspaceFolder.isBlank() ->
+            "Needs a workspace folder"
         else -> null
     }
 

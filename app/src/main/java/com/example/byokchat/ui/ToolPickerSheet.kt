@@ -21,9 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
-import com.example.byokchat.chat.SubAgentRunner
-import com.example.byokchat.tools.AskUserTools
-import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.tools.Tool
 import com.example.byokchat.tools.ToolGroup
 import com.example.byokchat.ui.theme.TovShapes
@@ -167,12 +164,11 @@ fun ToolPickerSheet(
     selected: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
-    isMain: Boolean,
     blockedReasons: Map<String, String> = emptyMap(),
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        ToolPickerBody(tools, selected, onSelectionChange, onDismiss, isMain, blockedReasons)
+        ToolPickerBody(tools, selected, onSelectionChange, onDismiss, blockedReasons)
     }
 }
 
@@ -183,7 +179,6 @@ private fun ToolPickerBody(
     selected: Set<String>,
     onSelectionChange: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
-    isMain: Boolean,
     blockedReasons: Map<String, String>,
 ) {
     var query by remember { mutableStateOf("") }
@@ -191,11 +186,7 @@ private fun ToolPickerBody(
     var selectedOnly by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val q = query.trim()
-    val lockedOffUids: Set<String> = (if (isMain) {
-        setOf(SubAgentTools.WAKE_TOOL_UID, SubAgentRunner.SEND_TOOL_UID)
-    } else {
-        setOf(SubAgentTools.STOP_TOOL_UID, AskUserTools.ASK_USER_TOOL_UID)
-    }) + blockedReasons.keys
+    val lockedOffUids: Set<String> = blockedReasons.keys
     val toolUids = tools.map { it.uid }
     val toggleableUids = toolUids - lockedOffUids
     val effectiveSelected = selected - lockedOffUids
@@ -262,7 +253,7 @@ private fun ToolPickerBody(
                 item(key = "all-tools") {
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onSelectionChange(toggleAll(effectiveSelected, toggleableUids)) }
+                            .clickable { onSelectionChange(toggleAll(selected, toggleableUids)) }
                             .padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -286,7 +277,7 @@ private fun ToolPickerBody(
                 item(key = "h:${group.name}") {
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { onSelectionChange(toggleGroup(effectiveSelected, toggleableGroupUids)) }
+                            .clickable { onSelectionChange(toggleGroup(selected, toggleableGroupUids)) }
                             .padding(top = 8.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -312,13 +303,11 @@ private fun ToolPickerBody(
                                 if (locked) {
                                     Toast.makeText(
                                         context,
-                                        blockedReasons[tool.uid]
-                                            ?: if (isMain) "Only sub-agents can use this tool"
-                                            else "Only Main can use this tool",
+                                        blockedReasons[tool.uid] ?: "Not available right now",
                                         Toast.LENGTH_SHORT,
                                     ).show()
                                 } else {
-                                    onSelectionChange(toggleOne(effectiveSelected, tool.uid))
+                                    onSelectionChange(toggleOne(selected, tool.uid))
                                 }
                             }
                             .padding(vertical = 12.dp),

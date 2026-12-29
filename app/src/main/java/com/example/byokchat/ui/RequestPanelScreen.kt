@@ -185,7 +185,8 @@ fun RequestPanelScreen(
                             summary = cardSummary(
                                 card, metadata, model, currentProvider,
                                 toolNames = container.registry.effectiveMainToolUids(
-                                    card.takeIf { it.enabled }
+                                    store.effectiveLayout.value.toolsCard()
+                                        ?.takeIf { it.enabled }
                                         ?.effectiveSelectedToolUids(container.registry.all.map { tool -> tool.uid })
                                         .orEmpty(),
                                 ).associateWith { uid ->

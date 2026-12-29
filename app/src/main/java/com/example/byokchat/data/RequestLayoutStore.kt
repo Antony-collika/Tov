@@ -110,7 +110,7 @@ class RequestLayoutStore(context: Context, private val settings: SettingsReposit
         val raw = plain.getString("layout_json", null)
             ?: return RequestLayout.layoutFromSettings(settings.defaultSystemPrompt.value)
         var decoded = runCatching { json.decodeFromString(RequestLayout.serializer(), raw) }
-            .getOrDefault(RequestLayout.layoutFromSettings(settings.defaultSystemPrompt.value))
+            .getOrDefault(RequestLayout.layoutWithNoTools(settings.defaultSystemPrompt.value))
         var changed = false
         if (decoded.cards.none { it.kind == CardKind.METADATA }) {
             decoded = decoded.copy(

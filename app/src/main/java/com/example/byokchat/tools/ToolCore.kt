@@ -20,8 +20,9 @@ enum class ToolGroup(val label: String) {
 enum class ToolAudience { MAIN, SUB }
 
 object ToolOfferGate {
-    private val mainExcluded = setOf("sub.wake", "sub.send")
-    private val subExcluded = setOf("sub.stop", "ask.user")
+    const val SEND_TOOL_UID = "sub.send"
+    private val mainExcluded = setOf(SubAgentTools.WAKE_TOOL_UID, SEND_TOOL_UID)
+    private val subExcluded = setOf(SubAgentTools.STOP_TOOL_UID, AskUserTools.ASK_USER_TOOL_UID)
 
     fun excludedFor(audience: ToolAudience): Set<String> = when (audience) {
         ToolAudience.MAIN -> mainExcluded

@@ -23,5 +23,6 @@ interface ToolRuntime {
     fun nameForUid(uid: String, exposed: List<ParsedTool>? = null): String?
     suspend fun definitionsForMain(selectedUids: List<String>): List<Pair<String, ToolDef>>
     suspend fun definitionsForSub(agent: SubAgentConfig): List<Pair<String, ToolDef>>
+    fun isToolOff(uid: String): Boolean = false
     fun allUids(): List<String>
 }

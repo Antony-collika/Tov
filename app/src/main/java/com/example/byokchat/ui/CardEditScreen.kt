@@ -76,9 +76,7 @@ import com.example.byokchat.data.CardKind
 import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.FreeRole
 import com.example.byokchat.data.HistoryPolicy
-import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.tools.ToolAudience
-import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -154,6 +152,7 @@ fun CardEditScreen(
         else card?.selectedToolUids?.toSet().orEmpty()
     }
     var selectedUids by remember(cardId) { mutableStateOf(initialSelectedUids) }
+    var toolSelectionChanged by remember(cardId) { mutableStateOf(false) }
     var showToolPicker by remember(cardId) { mutableStateOf(false) }
     val savedMetadata = container.settings.metadata.value
     val currentProvider = container.settings.currentModelProvider()
@@ -248,11 +247,11 @@ fun CardEditScreen(
                 file = if (c.kind == CardKind.TOOLS) null
                 else file.trim().ifEmpty { null },
                 selectedToolUids = if (c.kind == CardKind.TOOLS) {
-                    container.registry.all.map { tool -> tool.uid }
+                    if (c.selectedToolUids == null && !toolSelectionChanged) null
+                    else container.registry.all.map { tool -> tool.uid }
                         .filter {
                             it in selectedUids &&
-                                it != SubAgentTools.WAKE_TOOL_UID &&
-                                it != SubAgentRunner.SEND_TOOL_UID
+                                it !in com.example.byokchat.tools.ToolOfferGate.excludedFor(ToolAudience.MAIN)
                         }
                 } else it.selectedToolUids,
             )
@@ -638,9 +637,8 @@ fun CardEditScreen(
                             ToolPickerSheet(
                                 tools = container.registry.all,
                                 selected = selectedUids,
-                                onSelectionChange = { selectedUids = it },
+                                onSelectionChange = { selectedUids = it; toolSelectionChanged = true },
                                 onDismiss = { showToolPicker = false },
-                                isMain = true,
                                 blockedReasons = container.registry.all.mapNotNull { tool ->
                                     container.registry.offerBlockReason(tool, ToolAudience.MAIN)
                                         ?.let { tool.uid to it }

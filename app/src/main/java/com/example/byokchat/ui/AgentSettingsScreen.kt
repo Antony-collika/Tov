@@ -70,7 +70,6 @@ import com.example.byokchat.chat.SubAgentRunner
 import com.example.byokchat.chat.agentIdSlug
 import com.example.byokchat.container
 import com.example.byokchat.tools.ToolAudience
-import com.example.byokchat.tools.SubAgentTools
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.Dispatchers
@@ -141,7 +140,7 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
         id = if (isNew) agentIdSlug(name) else agent?.id ?: agentIdSlug(name),
         name = name, role = role, description = description,
         systemPrompt = systemPrompt,
-        toolUids = (toolUids - SubAgentTools.STOP_TOOL_UID).toList(),
+        toolUids = (toolUids - com.example.byokchat.tools.ToolOfferGate.excludedFor(ToolAudience.SUB)).toList(),
         workspaceFolder = workspaceFolder,
         roundCap = roundCapText.toIntOrNull() ?: SubAgentConfig.DEFAULT_ROUND_CAP,
         tokenBudget = tokenBudgetText.toIntOrNull() ?: SubAgentConfig.DEFAULT_TOKEN_BUDGET,
@@ -467,9 +466,8 @@ fun AgentSettingsScreen(agentId: String, onBack: () -> Unit) {
                 selected = toolUids,
                 onSelectionChange = { toolUids = it },
                 onDismiss = { openSheet = null },
-                isMain = false,
                 blockedReasons = pickableTools.mapNotNull { tool ->
-                    container.registry.offerBlockReason(tool, ToolAudience.SUB)
+                    container.registry.offerBlockReason(tool, ToolAudience.SUB, workspaceFolder)
                         ?.let { tool.uid to it }
                 }.toMap(),
             )

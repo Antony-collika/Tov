@@ -255,7 +255,7 @@ class ChatEngine(
                 }
 
                 val baseLayout = layoutStore?.effectiveLayout?.value
-                    ?: RequestLayout.layoutFromSettings(settings.defaultSystemPrompt.value)
+                    ?: RequestLayout.layoutWithNoTools(settings.defaultSystemPrompt.value)
                 val vars = RequestLayout.requestVars(model, cfg.name)
                 val readFile: (String) -> Result<String> = { path ->
                     runCatching { fs?.readCardFile(path) ?: error("No AI playground folder has been chosen.") }
