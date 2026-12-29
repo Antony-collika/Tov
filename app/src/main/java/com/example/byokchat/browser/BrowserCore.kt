@@ -281,7 +281,9 @@ data class BrowserSettings(
     val autoScreenshotRechecks: Int = 1,
     val quickBatchActionEnabled: Boolean = false,
     val privacyMode: PrivacyMode = PrivacyMode.NORMAL,
-    val actionCheckerEnabled: Boolean = true,
+    val defaultSiteMode: SiteMode = SiteMode.BALANCED,
+    val sitePermissionDurationDays: Int = SitePermissionProfiles.DEFAULT_DURATION_DAYS,
+    val agentWebOnboardingDone: Boolean = false,
     val offerToSavePasswords: Boolean = true,
     val passwordAutofill: Boolean = true,
 )
@@ -471,11 +473,6 @@ object AddressInput {
     }
 }
 
-object DownloadApprovalPolicy {
-    fun isCovered(host: String, exactHosts: Set<String>, subdomainRoots: Set<String>): Boolean =
-        HostFamily.matches(host, exactHosts, subdomainRoots)
-}
-
 object PopupAllowlist {
     fun matches(host: String, allowedHosts: Set<String>): Boolean =
         HostFamily.matches(host, allowedHosts, emptySet())
@@ -494,71 +491,14 @@ object HostFamily {
         return if (b.isBlank()) emptySet() else setOf(b, "www.$b")
     }
 
-    fun matches(host: String, approved: Set<String>, subdomainOptIns: Set<String>): Boolean {
+    fun matches(host: String, approved: Set<String>, subdomainRoots: Set<String>): Boolean {
         val h = host.lowercase().trimEnd('.')
         if (h.isBlank()) return false
         if (h in approved) return true
         if (variants(h).any { it in approved }) return true
-        return subdomainOptIns.any { root ->
+        return subdomainRoots.any { root ->
             val r = bare(root)
             h == r || h.endsWith(".$r")
-        }
-    }
-}
-
-object HostListText {
-    data class Parsed(
-        val hosts: List<String>,
-        val subdomainRoots: List<String>,
-        val invalid: List<String>,
-    )
-
-    fun parse(text: String): Parsed {
-        val hosts = linkedSetOf<String>()
-        val roots = linkedSetOf<String>()
-        val invalid = mutableListOf<String>()
-        for (rawLine in text.lines()) {
-            var line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            var subdomains = false
-            if (line.startsWith("*.")) {
-                subdomains = true
-                line = line.removePrefix("*.").trim()
-            }
-            val host = normalizeLine(line)
-            if (host == null) {
-                invalid += rawLine.trim()
-            } else {
-                hosts += HostFamily.bare(host)
-                if (subdomains) roots += HostFamily.bare(host)
-            }
-        }
-        return Parsed(hosts.toList(), roots.toList(), invalid)
-    }
-
-    fun normalizeLine(line: String): String? {
-        var s = line.trim().lowercase()
-        s = s.removePrefix("https://").removePrefix("http://")
-        s = s.substringBefore('/').substringBefore('?').substringBefore('#')
-        s = s.substringBefore('@').ifBlank { return null }
-        val host = s.substringBefore(':').trimEnd('.')
-        if (host.isBlank() || host.any { it.isWhitespace() }) return null
-        if (host == "localhost") return host
-        if (AddressInput.isLocalHost(host)) return host
-        if (!host.contains('.')) return null
-        val labels = host.split('.')
-        if (labels.any { it.isBlank() || it.startsWith("-") || it.endsWith("-") }) return null
-        if (!host.all { it.isLetterOrDigit() || it == '.' || it == '-' }) return null
-        val tld = labels.last()
-        if (tld.length < 2 || !tld.all { it.isLetter() }) return null
-        return host
-    }
-
-    fun format(approvedHosts: Set<String>, subdomainOptIns: Set<String>): String {
-        val bare = approvedHosts.map { HostFamily.bare(it) }.filter { it.isNotBlank() }.toSortedSet()
-        val roots = subdomainOptIns.map { HostFamily.bare(it) }.toSet()
-        return bare.joinToString("\n") { host ->
-            if (host in roots) "*.$host" else host
         }
     }
 }

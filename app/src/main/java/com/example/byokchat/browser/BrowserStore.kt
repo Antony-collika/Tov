@@ -28,6 +28,17 @@ class BrowserStore(context: Context) : UserScriptStore {
 
     init {
         synchronized(lock) {
+            prefs.edit()
+                .remove(KEY_SUBDOMAIN_OPT_INS)
+                .remove(KEY_DOWNLOAD_GRANT_HOSTS)
+                .remove(KEY_DOWNLOAD_GRANT_SUBDOMAINS)
+                .remove(KEY_FILL_GRANT_HOSTS)
+                .remove(KEY_FILL_GRANT_SUBDOMAINS)
+                .remove(KEY_SEND_GRANT_HOSTS)
+                .remove(KEY_SEND_GRANT_SUBDOMAINS)
+                .remove(KEY_UPLOAD_GRANT_HOSTS)
+                .remove(KEY_UPLOAD_GRANT_SUBDOMAINS)
+                .apply()
             if (prefs.getLong(KEY_GRANT_MIGRATION_AT, 0L) <= 0L) {
                 prefs.edit()
                     .putLong(KEY_GRANT_MIGRATION_AT, System.currentTimeMillis())
@@ -273,183 +284,42 @@ class BrowserStore(context: Context) : UserScriptStore {
         synchronized(lock) { writeSettings(s) }
     }
 
-    fun subdomainOptIns(): Set<String> =
-        activeGrantHosts(GrantKind.AGENT_USE_SUBDOMAINS, synchronized(lock) {
-            readStringList(KEY_SUBDOMAIN_OPT_INS).toSet()
-        })
-
-    fun setSubdomainOptIn(host: String, enabled: Boolean) {
-        val root = HostFamily.bare(host.trim())
-        if (root.isBlank()) return
+    fun sitePermissionProfiles(): List<SitePermissionProfile> =
         synchronized(lock) {
-            val current = readStringList(KEY_SUBDOMAIN_OPT_INS).toMutableSet()
-            if (enabled) current.add(root) else current.remove(root)
-            writeStringList(KEY_SUBDOMAIN_OPT_INS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.AGENT_USE_SUBDOMAINS, listOf(root))
-            } else {
-                removeGrant(GrantKind.AGENT_USE_SUBDOMAINS, listOf(root))
-            }
+            SitePermissionProfiles.decode(
+                prefs.getString(KEY_SITE_PERMISSION_PROFILES, null),
+            )
+        }
+
+    fun saveSitePermissionProfile(profile: SitePermissionProfile) {
+        synchronized(lock) {
+            val next = SitePermissionProfiles.upsert(
+                SitePermissionProfiles.decode(
+                    prefs.getString(KEY_SITE_PERMISSION_PROFILES, null),
+                ),
+                profile,
+            )
+            prefs.edit()
+                .putString(
+                    KEY_SITE_PERMISSION_PROFILES,
+                    SitePermissionProfiles.encode(next),
+                )
+                .apply()
         }
     }
 
-    fun downloadGrantHosts(): Set<String> =
-        activeGrantHosts(GrantKind.DOWNLOAD, synchronized(lock) {
-            readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toSet()
-        })
-
-    fun setDownloadGrantHost(host: String, enabled: Boolean) {
-        val variants = HostFamily.variants(host.trim())
-        if (variants.isEmpty()) return
+    fun removeSitePermissionProfile(host: String) {
         synchronized(lock) {
-            val current = readStringList(KEY_DOWNLOAD_GRANT_HOSTS).toMutableSet()
-            if (enabled) current.addAll(variants) else current.removeAll(variants)
-            writeStringList(KEY_DOWNLOAD_GRANT_HOSTS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.DOWNLOAD, variants)
-            } else {
-                removeGrant(GrantKind.DOWNLOAD, variants)
-            }
-        }
-    }
-
-    fun downloadGrantSubdomainRoots(): Set<String> =
-        activeGrantHosts(GrantKind.DOWNLOAD_SUBDOMAINS, synchronized(lock) {
-            readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toSet()
-        })
-
-    fun setDownloadGrantSubdomains(host: String, enabled: Boolean) {
-        val root = HostFamily.bare(host.trim())
-        if (root.isBlank()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS).toMutableSet()
-            if (enabled) current.add(root) else current.remove(root)
-            writeStringList(KEY_DOWNLOAD_GRANT_SUBDOMAINS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.DOWNLOAD_SUBDOMAINS, listOf(root))
-            } else {
-                removeGrant(GrantKind.DOWNLOAD_SUBDOMAINS, listOf(root))
-            }
-        }
-    }
-
-    fun fillGrantHosts(): Set<String> =
-        activeGrantHosts(GrantKind.FILL, synchronized(lock) {
-            readStringList(KEY_FILL_GRANT_HOSTS).toSet()
-        })
-
-    fun setFillGrantHost(host: String, enabled: Boolean) {
-        val variants = HostFamily.variants(host.trim())
-        if (variants.isEmpty()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_FILL_GRANT_HOSTS).toMutableSet()
-            if (enabled) current.addAll(variants) else current.removeAll(variants)
-            writeStringList(KEY_FILL_GRANT_HOSTS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.FILL, variants)
-            } else {
-                removeGrant(GrantKind.FILL, variants)
-            }
-        }
-    }
-
-    fun fillGrantSubdomainRoots(): Set<String> =
-        activeGrantHosts(GrantKind.FILL_SUBDOMAINS, synchronized(lock) {
-            readStringList(KEY_FILL_GRANT_SUBDOMAINS).toSet()
-        })
-
-    fun setFillGrantSubdomains(host: String, enabled: Boolean) {
-        val root = HostFamily.bare(host.trim())
-        if (root.isBlank()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_FILL_GRANT_SUBDOMAINS).toMutableSet()
-            if (enabled) current.add(root) else current.remove(root)
-            writeStringList(KEY_FILL_GRANT_SUBDOMAINS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.FILL_SUBDOMAINS, listOf(root))
-            } else {
-                removeGrant(GrantKind.FILL_SUBDOMAINS, listOf(root))
-            }
-        }
-    }
-
-    fun sendGrantHosts(): Set<String> =
-        activeGrantHosts(GrantKind.SEND, synchronized(lock) {
-            readStringList(KEY_SEND_GRANT_HOSTS).toSet()
-        })
-
-    fun setSendGrantHost(host: String, enabled: Boolean) {
-        val variants = HostFamily.variants(host.trim())
-        if (variants.isEmpty()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_SEND_GRANT_HOSTS).toMutableSet()
-            if (enabled) current.addAll(variants) else current.removeAll(variants)
-            writeStringList(KEY_SEND_GRANT_HOSTS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.SEND, variants)
-            } else {
-                removeGrant(GrantKind.SEND, variants)
-            }
-        }
-    }
-
-    fun sendGrantSubdomainRoots(): Set<String> =
-        activeGrantHosts(GrantKind.SEND_SUBDOMAINS, synchronized(lock) {
-            readStringList(KEY_SEND_GRANT_SUBDOMAINS).toSet()
-        })
-
-    fun setSendGrantSubdomains(host: String, enabled: Boolean) {
-        val root = HostFamily.bare(host.trim())
-        if (root.isBlank()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_SEND_GRANT_SUBDOMAINS).toMutableSet()
-            if (enabled) current.add(root) else current.remove(root)
-            writeStringList(KEY_SEND_GRANT_SUBDOMAINS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.SEND_SUBDOMAINS, listOf(root))
-            } else {
-                removeGrant(GrantKind.SEND_SUBDOMAINS, listOf(root))
-            }
-        }
-    }
-
-    fun uploadGrantHosts(): Set<String> =
-        activeGrantHosts(GrantKind.UPLOAD, synchronized(lock) {
-            readStringList(KEY_UPLOAD_GRANT_HOSTS).toSet()
-        })
-
-    fun setUploadGrantHost(host: String, enabled: Boolean) {
-        val variants = HostFamily.variants(host.trim())
-        if (variants.isEmpty()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_UPLOAD_GRANT_HOSTS).toMutableSet()
-            if (enabled) current.addAll(variants) else current.removeAll(variants)
-            writeStringList(KEY_UPLOAD_GRANT_HOSTS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.UPLOAD, variants)
-            } else {
-                removeGrant(GrantKind.UPLOAD, variants)
-            }
-        }
-    }
-
-    fun uploadGrantSubdomainRoots(): Set<String> =
-        activeGrantHosts(GrantKind.UPLOAD_SUBDOMAINS, synchronized(lock) {
-            readStringList(KEY_UPLOAD_GRANT_SUBDOMAINS).toSet()
-        })
-
-    fun setUploadGrantSubdomains(host: String, enabled: Boolean) {
-        val root = HostFamily.bare(host.trim())
-        if (root.isBlank()) return
-        synchronized(lock) {
-            val current = readStringList(KEY_UPLOAD_GRANT_SUBDOMAINS).toMutableSet()
-            if (enabled) current.add(root) else current.remove(root)
-            writeStringList(KEY_UPLOAD_GRANT_SUBDOMAINS, current.toList())
-            if (enabled) {
-                recordGrant(GrantKind.UPLOAD_SUBDOMAINS, listOf(root))
-            } else {
-                removeGrant(GrantKind.UPLOAD_SUBDOMAINS, listOf(root))
-            }
+            val root = HostFamily.bare(host)
+            val next = SitePermissionProfiles.decode(
+                prefs.getString(KEY_SITE_PERMISSION_PROFILES, null),
+            ).filterNot { HostFamily.bare(it.host) == root }
+            prefs.edit()
+                .putString(
+                    KEY_SITE_PERMISSION_PROFILES,
+                    SitePermissionProfiles.encode(next),
+                )
+                .apply()
         }
     }
 
@@ -1049,8 +919,18 @@ class BrowserStore(context: Context) : UserScriptStore {
                 defaults.quickBatchActionEnabled,
             ),
             privacyMode = PrivacyMode.fromName(o.optString("privacyMode")),
-            actionCheckerEnabled = o.optBoolean(
-                "actionCheckerEnabled", defaults.actionCheckerEnabled,
+            defaultSiteMode = SiteMode.fromName(
+                o.optString("defaultSiteMode"),
+            )?.takeIf { it != SiteMode.CUSTOM } ?: defaults.defaultSiteMode,
+            sitePermissionDurationDays =
+                SitePermissionProfiles.normalizeDurationDays(
+                    o.optInt(
+                        "sitePermissionDurationDays",
+                        defaults.sitePermissionDurationDays,
+                    ),
+                ),
+            agentWebOnboardingDone = o.optBoolean(
+                "agentWebOnboardingDone", defaults.agentWebOnboardingDone,
             ),
             offerToSavePasswords = o.optBoolean(
                 "offerToSavePasswords", defaults.offerToSavePasswords,
@@ -1108,7 +988,14 @@ class BrowserStore(context: Context) : UserScriptStore {
             )
             .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
             .put("privacyMode", s.privacyMode.name)
-            .put("actionCheckerEnabled", s.actionCheckerEnabled)
+            .put("defaultSiteMode", s.defaultSiteMode.name)
+            .put(
+                "sitePermissionDurationDays",
+                SitePermissionProfiles.normalizeDurationDays(
+                    s.sitePermissionDurationDays,
+                ),
+            )
+            .put("agentWebOnboardingDone", s.agentWebOnboardingDone)
             .put("offerToSavePasswords", s.offerToSavePasswords)
             .put("passwordAutofill", s.passwordAutofill)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
@@ -1144,6 +1031,8 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_UPLOAD_GRANT_HOSTS = "v1_upload_grant_hosts"
         private const val KEY_UPLOAD_GRANT_SUBDOMAINS = "v1_upload_grant_subdomains"
         private const val KEY_FIELD_FILLING_RULES = "v1_field_filling_rules"
+        private const val KEY_SITE_PERMISSION_PROFILES =
+            "v2_site_permission_profiles"
         private const val KEY_STRICT_WHITELIST = "v1_strict_whitelist_hosts"
         private const val KEY_GRANT_TIMESTAMPS = "v1_grant_timestamps"
         private const val KEY_GRANT_MIGRATION_AT = "v1_grant_migration_at"

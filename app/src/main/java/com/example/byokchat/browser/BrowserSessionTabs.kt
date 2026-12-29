@@ -297,7 +297,8 @@ internal fun BrowserSession.tabProtectReason(tab: TabState): TabProtectReason? {
                 _pendingSiteApproval.value != null ||
                 _pendingSensitiveApproval.value != null ||
                 _pendingUserScriptApproval.value != null ||
-                _pendingDownloadApproval.value != null
+                _pendingOnboarding.value != null ||
+                _pendingLoginOffer.value != null
             ) -> TabProtectReason.AGENT_TASK
         passwordController.hasBoxOrPending(tab.id) ||
             jsDialogQueue.any { it.tabId == tab.id } ||
@@ -810,6 +811,18 @@ suspend fun BrowserSession.switchTab(id: String): BrowserSnapshot {
         )
     }
     ensureAgentTask(createTabIfMissing = false)
+    val host = hostOf(tab.url)
+    if (host.isNotBlank()) {
+        val access = ensureSiteAccess(
+            host,
+            objectDetail = "Tab: ${tab.title.ifBlank { host }}",
+        )
+        if (!access.isApproved) {
+            return errorSnapshot(
+                access.resultText() ?: siteDeniedMessage(host),
+            )
+        }
+    }
     return activateTab(tab, agentDriven = true)
 }
 
@@ -872,6 +885,24 @@ suspend fun BrowserSession.closeTab(id: String): BrowserSnapshot {
             "That tab is not shared with the AI (it is the user's own tab), so it " +
                 "cannot be closed. Use web_tab action 'list' to see the AI tabs.",
         )
+    }
+    val host = hostOf(tab.url)
+    if (host.isNotBlank()) {
+        val gate = gateSiteAction(
+            host = host,
+            action = SiteAction.CLOSE_TAB,
+            actionLabel = "Close tab \"${tab.title.ifBlank { host }}\"",
+            objectDetail = "Tab: ${tab.title.ifBlank { host }}" +
+                "\nSite: $host",
+            consequence = "This AI tab is closed. The page " +
+                "itself is not changed.",
+        )
+        if (!gate.outcome.isApproved) {
+            return errorSnapshot(
+                gate.outcome.resultText()
+                    ?: "The tab was not closed.",
+            )
+        }
     }
     return closeTabInternal(id, agentDriven = true)
 }

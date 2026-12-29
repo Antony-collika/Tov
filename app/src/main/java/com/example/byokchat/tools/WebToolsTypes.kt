@@ -2,6 +2,7 @@ package com.example.byokchat.tools
 
 import com.example.byokchat.browser.AutoScreenshotAfterMotionConfig
 import com.example.byokchat.browser.DirectBrowserOrder
+import com.example.byokchat.browser.ActionContext
 import com.example.byokchat.browser.FieldFillingRule
 import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
@@ -107,11 +108,14 @@ interface BrowserSessionGateway {
         error = "Stopping the page load is not available in this browser session.",
     )
 
-    suspend fun requestSensitiveApproval(
+    suspend fun requestClickOrSendApproval(
+        ctx: ActionContext,
         actionLabel: String,
         detail: String = "",
     ): ApprovalOutcome =
-        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
+        ApprovalOutcome.SystemDenied(
+            "Approval is not available in this browser session.",
+        )
 
     suspend fun requestFillApproval(
         host: String,
@@ -119,25 +123,23 @@ interface BrowserSessionGateway {
         detail: String = "",
         items: List<FillApprovalItem> = emptyList(),
         formApproval: Boolean = false,
+        formPreApproved: Boolean = false,
     ): ApprovalOutcome =
-        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
+        ApprovalOutcome.SystemDenied(
+            "Approval is not available in this browser session.",
+        )
 
     fun fieldFillingRules(): List<FieldFillingRule> = emptyList()
 
-    fun hasFillGrant(host: String): Boolean = false
-
     suspend fun focusedField(): FieldIdentity? = null
 
-    suspend fun requestSendApproval(
+    suspend fun ensureCurrentSiteAccess(): ApprovalOutcome =
+        ApprovalOutcome.Approved
+
+    suspend fun requestSavedScriptGate(
         host: String,
-        actionLabel: String,
-        detail: String = "",
-    ): ApprovalOutcome =
-        ApprovalOutcome.SystemDenied("Approval is not available in this browser session.")
-
-    fun hasSendGrant(host: String): Boolean = false
-
-    fun actionCheckerEnabled(): Boolean = true
+        scriptName: String,
+    ): ApprovalOutcome = ApprovalOutcome.Approved
 
     suspend fun readPage(): Snapshot
     suspend fun find(query: String): Snapshot
@@ -229,6 +231,8 @@ interface BrowserSessionGateway {
         verdictClean: Boolean,
         reason: String?,
         code: String,
+        host: String = "",
+        scriptName: String = "",
     ): ApprovalOutcome
 
     suspend fun requestUserScriptApproval(
@@ -242,12 +246,6 @@ interface BrowserSessionGateway {
 fun interface ScriptInterpreterDeps {
     suspend fun callModel(systemPrompt: String, userContent: String): String
 }
-
-class ActionCheckerDeps(
-    val interpreter: ScriptInterpreterDeps,
-    val audit: BrowserAuditLog,
-    val auditSessionId: () -> String,
-)
 
 class BrowserDeps(
     val session: BrowserSessionGateway,

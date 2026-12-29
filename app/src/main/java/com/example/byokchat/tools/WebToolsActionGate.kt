@@ -1,16 +1,15 @@
 package com.example.byokchat.tools
 
-import com.example.byokchat.browser.ActionClass
 import com.example.byokchat.browser.ActionContext
-import com.example.byokchat.browser.CheckerDecision
-import com.example.byokchat.browser.GrayActionChecker
-import com.example.byokchat.browser.GrayActionClassifier
-import com.example.byokchat.browser.WebConventionTable
+import com.example.byokchat.browser.FixedAskClassifier
 import com.example.byokchat.browser.TapTarget
+import com.example.byokchat.browser.WebConventionTable
 import java.net.URI
 
 
-internal fun WebTools.pageHostAndPath(session: BrowserSessionGateway): Pair<String, String> {
+internal fun WebTools.pageHostAndPath(
+    session: BrowserSessionGateway,
+): Pair<String, String> {
     val uri = runCatching { URI(session.currentUrl()) }.getOrNull()
     return (uri?.host?.lowercase().orEmpty()) to (uri?.path.orEmpty())
 }
@@ -78,12 +77,13 @@ internal suspend fun WebTools.sensitiveCheckpoint(
     ref: Int,
     extraLine: String? = null,
     action: String = "click",
-    checker: ActionCheckerDeps? = null,
+    skipOrdinaryClick: Boolean = false,
 ): String? {
     val fresh = session.freshRef(ref)
     if (fresh != null && !fresh.exists) return staleRefMessage(ref)
     val entry = fresh?.entry
-        ?: session.currentRefs().firstOrNull { it.ref == ref } ?: return null
+        ?: session.currentRefs().firstOrNull { it.ref == ref }
+        ?: return null
     val label = entry.element.label
     val actionLabel = label.ifBlank { describeElement(entry.element) }
     return approvalCheckpoint(
@@ -91,7 +91,7 @@ internal suspend fun WebTools.sensitiveCheckpoint(
         actionContext(session, action, entry),
         actionLabel,
         extraLine,
-        checker,
+        skipOrdinaryClick = skipOrdinaryClick,
     )
 }
 
@@ -100,74 +100,19 @@ internal suspend fun WebTools.approvalCheckpoint(
     ctx: ActionContext,
     actionLabel: String,
     extraLine: String? = null,
-    checker: ActionCheckerDeps? = null,
-    grayAsks: Boolean = true,
+    skipOrdinaryClick: Boolean = false,
 ): String? {
-    val classification = GrayActionClassifier.classify(ctx)
-    val host = ctx.host
-    fun detail(): String = ApprovalContent.actionDetail(
-        host, actionLabel, session.currentRefs(), extraLine,
-    )
-    return when (classification.kind) {
-        ActionClass.ORDINARY -> null
-        ActionClass.SENSITIVE ->
-            session.requestSensitiveApproval(actionLabel, detail())
-                .resultText()
-        ActionClass.SEND_SUBMIT ->
-            session.requestSendApproval(host, actionLabel, detail())
-                .resultText()
-        ActionClass.GRAY -> {
-            if (!grayAsks) return null
-            if (!session.actionCheckerEnabled() || checker == null) {
-                val why = if (checker == null) {
-                    "This control could not be classified " +
-                        "(${classification.reason}), so it needs " +
-                        "your approval."
-                } else {
-                    "This control could not be classified " +
-                        "(${classification.reason}) and the action " +
-                        "checker is off, so it needs your approval."
-                }
-                return session.requestSensitiveApproval(
-                    actionLabel, detail() + "\n" + why,
-                ).resultText()
-            }
-            val verdict = GrayActionChecker.check(
-                ctx, classification, checker.interpreter::callModel,
-            )
-            checker.audit.log(
-                checker.auditSessionId(), "action_checker",
-                mapOf(
-                    "host" to host,
-                    "label" to ctx.label.take(120),
-                    "action" to ctx.action,
-                    "gray_reason" to classification.reason,
-                    "decision" to verdict.decision.name.lowercase(),
-                    "reason" to verdict.reason,
-                ),
-            )
-            when (verdict.decision) {
-                CheckerDecision.BLOCK ->
-                    ApprovalText.systemDenied(verdict.reason)
-                CheckerDecision.ASK -> session.requestSensitiveApproval(
-                    actionLabel,
-                    detail() + "\nThe action checker could not " +
-                        "classify this control as ordinary: " +
-                        verdict.reason,
-                ).resultText()
-                CheckerDecision.ORDINARY -> {
-                    val sendLike = ctx.type.lowercase() == "submit" ||
-                        ctx.action == "enter" ||
-                        (ctx.inForm && ctx.role.lowercase() == "button")
-                    if (sendLike && !session.hasSendGrant(host)) {
-                        session.requestSendApproval(
-                            host, actionLabel, detail(),
-                        ).resultText()
-                    } else {
-                        null
-                    }
-                }
-            }
-        }
+    if (skipOrdinaryClick &&
+        FixedAskClassifier.classify(ctx) == null &&
+        FixedAskClassifier.actionFor(ctx) ==
+        com.example.byokchat.browser.SiteAction.CLICK
+    ) {
+        return null
     }
+    val detail = ApprovalContent.actionDetail(
+        ctx.host, actionLabel, session.currentRefs(), extraLine,
+    )
+    return session.requestClickOrSendApproval(
+        ctx, actionLabel, detail,
+    ).resultText()
 }

@@ -135,16 +135,6 @@ object PrivacyPolicy {
 }
 
 enum class GrantKind(val key: String) {
-    AGENT_USE("agent_use"),
-    AGENT_USE_SUBDOMAINS("agent_use_subdomains"),
-    FILL("fill"),
-    FILL_SUBDOMAINS("fill_subdomains"),
-    SEND("send"),
-    SEND_SUBDOMAINS("send_subdomains"),
-    DOWNLOAD("download"),
-    DOWNLOAD_SUBDOMAINS("download_subdomains"),
-    UPLOAD("upload"),
-    UPLOAD_SUBDOMAINS("upload_subdomains"),
     POPUP("popup"),
 }
 

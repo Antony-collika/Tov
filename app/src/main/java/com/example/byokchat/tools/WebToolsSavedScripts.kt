@@ -72,18 +72,6 @@ internal suspend fun WebTools.executeCreateScript(
     } else {
         interpret(input, interpreter::callModel)
     }
-    if (!verdict.clean) {
-        audit.log(
-            auditSessionId(), "user_script.blocked",
-            mapOf(
-                "name" to draft.name,
-                "reason" to (verdict.reason ?: ""),
-            ),
-        )
-        return ApprovalText.systemDenied(
-            verdict.reason ?: "It was not verified as safe.",
-        )
-    }
     val decision = when (
         val outcome = session.requestUserScriptApproval(
             draft, verdict.explanation, verdict.clean,
@@ -186,23 +174,43 @@ internal suspend fun WebTools.executeRunScript(
     val approvalState = ScriptApproval.state(
         script, System.currentTimeMillis(),
     )
+    var reapprovedNow = false
     if (approvalState !=
         com.example.byokchat.browser.ScriptApprovalState.CURRENT
     ) {
-        audit.log(
-            auditSessionId(), "user_script.approval_not_current",
-            mapOf(
-                "name" to script.name,
-                "state" to approvalState.name,
+        val hostNow = com.example.byokchat.browser.AddressInput
+            .hostOf(session.currentUrl())
+        val outcome = session.requestScriptApproval(
+            explanation = "Saved script \"${script.name}\" " +
+                ScriptApproval.statusLabel(approvalState)
+                    .lowercase() +
+                ". Approving runs it now and approves this " +
+                "exact code, sites and parameters again.",
+            verdictClean = approvalState ==
+                com.example.byokchat.browser
+                    .ScriptApprovalState.EXPIRED,
+            reason = ScriptApproval.statusLabel(approvalState),
+            code = script.code,
+            host = hostNow,
+            scriptName = script.name,
+        )
+        if (!outcome.isApproved) {
+            audit.log(
+                auditSessionId(), "user_script.reapproval_denied",
+                mapOf(
+                    "name" to script.name,
+                    "state" to approvalState.name,
+                ),
+            )
+            return outcome.resultText()
+                ?: ApprovalText.userDenied(null)
+        }
+        store.upsert(
+            ScriptApproval.approvedCopy(
+                script, System.currentTimeMillis(),
             ),
         )
-        return webError(
-            "Saved script \"${script.name}\" was not run: " +
-                ScriptApproval.statusLabel(approvalState).lowercase() +
-                ". The user can reapprove it in Browser settings, " +
-                "under Agent access, then Scripts. " +
-                "Use the normal web tools meanwhile.",
-        )
+        reapprovedNow = true
     }
     val rawParams = args["params"]
     if (rawParams != null && rawParams !is JsonObject) {
@@ -231,6 +239,17 @@ internal suspend fun WebTools.executeRunScript(
                 "web tools here, or ask the user to widen the scope in Browser settings, " +
                 "under Saved scripts.",
         )
+    }
+    if (!reapprovedNow) {
+        val gateHost = com.example.byokchat.browser.AddressInput
+            .hostOf(url)
+        val gate = session.requestSavedScriptGate(
+            gateHost, script.name,
+        )
+        if (!gate.isApproved) {
+            return gate.resultText()
+                ?: ApprovalText.userDenied(null)
+        }
     }
     if (script.kind == com.example.byokchat.browser.MotionScripts.KIND_MOTION) {
         audit.log(

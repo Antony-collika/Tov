@@ -140,7 +140,6 @@ object WebTools {
         userScripts: UserScriptStore = InMemoryUserScriptStore(),
     ): List<Tool> {
         val auditSessionId: () -> String = { session.auditSessionId() }
-        val actionChecker = ActionCheckerDeps(interpreter, audit, auditSessionId)
         val verificationChain = VerificationScreenshotChain()
         fun webTool(
             uid: String,
@@ -174,6 +173,25 @@ object WebTools {
                         verificationChain.recordResult(runKey, sentImage = false)
                         webError(blocked)
                     } else session.withBrowserOperation {
+                        val accessExempt = uid in setOf(
+                            "web.navigate", "web.new_tab",
+                            "web.list_tabs", "web.switch_tab",
+                            "web.close_tab",
+                        )
+                        val access = if (accessExempt) {
+                            null
+                        } else {
+                            session.ensureCurrentSiteAccess()
+                        }
+                        if (access != null && !access.isApproved) {
+                            verificationChain.recordResult(
+                                runKey, sentImage = false,
+                            )
+                            return@withBrowserOperation webError(
+                                access.resultText()
+                                    ?: "Access to this site was not approved.",
+                            )
+                        }
                         val result = run(env, args)
                         val finalResult = if (verificationEligible) {
                             appendVerificationScreenshot(
@@ -290,7 +308,7 @@ object WebTools {
                     int("ref", "Reference number of the element to click. Use this when the element is in the snapshot.")
                     str("cell", "Cell containing the target object's centre, for example E11. Give instead of ref.")
                 },
-            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell"), checker = actionChecker) },
+            ) { _, a -> executeClick(session, a.int("ref"), cell = a.str("cell")) },
             webTool(
                 "web.fill", Risk.READ,
                 "Type text into a field by its reference number. Never use it on a password, one-time-code or payment field — those are locked. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
@@ -306,7 +324,7 @@ object WebTools {
                 )
             },
             webTool(
-                "web.upload", Risk.WRITE,
+                "web.upload", Risk.READ,
                 "Attach one file from your playground to a file input on " +
                     "the page. Give a path inside a granted playground " +
                     "folder, for example \"folder_01/report.pdf\"; only " +
@@ -345,7 +363,6 @@ object WebTools {
                     session,
                     a.int("ref") ?: throw ToolException("Missing parameter 'ref'."),
                     a.strList("values") ?: throw ToolException("Missing parameter 'values'."),
-                    actionChecker,
                 )
             },
             webTool(
@@ -364,7 +381,7 @@ object WebTools {
                 "web.key", Risk.READ,
                 "Press keys, for example Enter or Tab. Enter sends: it submits the focused form or clicks the composer's Send button, never just adds a new line; if no Send button exists it errors and leaves the text unchanged. If the page opens a popup, the result includes a \"popup:\" line with the new tab id: use web_tab action \"switch\" to go there or web_tab action \"close\" to close it.",
                 schema { str("keys", "Keys to press, e.g. Enter, Tab, Escape", required = true) },
-            ) { _, a -> executeKey(session, a.reqStr("keys"), actionChecker) },
+            ) { _, a -> executeKey(session, a.reqStr("keys")) },
             webTool(
                 "web.wait", Risk.READ,
                 "Wait a number of seconds for the page to load or change.",
@@ -414,7 +431,7 @@ object WebTools {
                     str("from", "Cell containing the centre of the object or handle to drag, for example A4", required = true)
                     str("to", "Cell containing the intended drop point, for example D4", required = true)
                 },
-            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to"), actionChecker) },
+            ) { _, a -> executeDrag(session, a.reqStr("from"), a.reqStr("to")) },
             webTool(
                 "web.swipe", Risk.READ,
                 "Swipe from a point in a direction when you need to flick content aside, " +
@@ -425,7 +442,7 @@ object WebTools {
                     str("from", "Cell containing the intended swipe start point, for example C10", required = true)
                     str("direction", "Which way to swipe", required = true, enum = listOf("up", "down", "left", "right"))
                 },
-            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction"), actionChecker) },
+            ) { _, a -> executeSwipe(session, a.reqStr("from"), a.reqStr("direction")) },
             webTool(
                 "web.new_tab", Risk.READ,
                 "Open a new AI tab, optionally with a URL. Returns the new tab's page snapshot.",
@@ -446,7 +463,7 @@ object WebTools {
                 schema { str("tab_id", "Id of the AI tab to switch to", required = true) },
             ) { _, a -> executeSwitchTab(session, a.reqStr("tab_id")) },
             webTool(
-                "web.close_tab", Risk.DELETE,
+                "web.close_tab", Risk.READ,
                 "Close an AI tab by its id. Returns the snapshot of the tab that becomes active.",
                 schema { str("tab_id", "Id of the AI tab to close", required = true) },
             ) { _, a -> executeCloseTab(session, a.reqStr("tab_id")) },
@@ -561,7 +578,7 @@ object WebTools {
                     "between actions, and for screenshot, zoom, upload, " +
                     "tabs, scripts. " + UntrustedContent.TOOL_RULE,
                 batchSchema(),
-            ) { _, a -> executeBatch(session, a, actionChecker) },
+            ) { _, a -> executeBatch(session, a) },
         )
         fun member(uid: String) = members.first { it.uid == uid }
         val grouped = listOf(
@@ -630,7 +647,7 @@ object WebTools {
                 "list glances over the AI tabs — title, domain, which is active, which is blank, no page content " +
                 "(tabs the user opened themselves are private and never listed, not even as a count); " +
                 "switch goes to another AI tab (needs tab_id, from the list action) and returns its page snapshot; " +
-                "close closes an AI tab (needs tab_id; the user must always confirm) and returns the snapshot of the tab that becomes active. " +
+                close closes an AI tab (needs tab_id; site permissions decide whether to ask) and returns the snapshot of the tab that becomes active. " +
                 "To open a page in a new tab, use web_url action \"new_tab\" instead.",
             schema = schema {
                 str("action", "Which action to run: list, switch or close.", required = true,

@@ -1,6 +1,5 @@
 package com.example.byokchat.browser
 
-import com.example.byokchat.data.SettingsRepository
 import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.tools.LoginFieldInfo
 import com.example.byokchat.tools.RefEntry
@@ -59,8 +58,6 @@ enum class BrowserOwnership {
     Stopped,
 }
 
-enum class SiteApproval { ApprovedOnce, ApprovedAlways, Denied }
-
 enum class LoginResolution { Filled, Skipped, Manual }
 
 data class TabInfo(
@@ -85,13 +82,9 @@ data class SensitiveApprovalRequest(
     val actionLabel: String,
     val detail: String = "",
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
-    val fillHost: String? = null,
-    val sendHost: String? = null,
-    val uploadHost: String? = null,
-    val fillForm: Boolean = false,
+    val host: String? = null,
+    val allowLabel: String = "Allow",
     val alwaysAskLabel: String? = null,
-    @Volatile var approvedAlways: Boolean = false,
-    @Volatile var includeSubdomains: Boolean = false,
     @Volatile var alwaysAsk: Boolean = false,
 )
 
@@ -159,14 +152,36 @@ data class ScriptApprovalRequest(
     val verdictClean: Boolean,
     val reason: String?,
     val code: String,
+    val detail: String = "",
     val result: CompletableDeferred<ApprovalOutcome> = CompletableDeferred(),
 )
 
 data class SiteApprovalRequest(
     val host: String,
-    val isLookalike: Boolean,
-    val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
-    @Volatile var includeSubdomains: Boolean = false,
+    val initialMode: SiteMode = SiteMode.BALANCED,
+    val expired: Boolean = false,
+    val result: CompletableDeferred<SiteModeChoice?> =
+        CompletableDeferred(),
+)
+
+data class AgentWebOnboardingChoice(
+    val mode: SiteMode,
+    val durationDays: Int,
+)
+
+data class AgentWebOnboardingRequest(
+    val initialMode: SiteMode = SiteMode.BALANCED,
+    val initialDurationDays: Int =
+        SitePermissionProfiles.DEFAULT_DURATION_DAYS,
+    val result: CompletableDeferred<AgentWebOnboardingChoice?> =
+        CompletableDeferred(),
+)
+
+data class LoginPermissionOfferRequest(
+    val host: String,
+    val currentProfile: SitePermissionProfile?,
+    val result: CompletableDeferred<SiteModeChoice?> =
+        CompletableDeferred(),
 )
 
 data class HandbackState(
@@ -179,18 +194,6 @@ data class HandbackState(
     val resumedStepIndex: Int,
     val summary: String,
 )
-
-interface BrowserHostPolicy {
-    fun isApproved(host: String): Boolean
-    fun setApproved(host: String, approved: Boolean)
-    fun approvedHosts(): Set<String>
-}
-
-class SettingsBrowserHostPolicy(private val settings: SettingsRepository) : BrowserHostPolicy {
-    override fun isApproved(host: String): Boolean = settings.isBrowserHostApproved(host)
-    override fun setApproved(host: String, approved: Boolean) = settings.setBrowserHostApproved(host, approved)
-    override fun approvedHosts(): Set<String> = settings.approvedBrowserHosts.value
-}
 
 fun maskUsername(username: String): String {
     val at = username.indexOf('@')

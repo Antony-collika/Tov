@@ -30,12 +30,12 @@ internal suspend fun WebTools.executeScript(
 ): String {
     val url = session.currentUrl()
     val origin = ScriptCheckpoint.normalizeOrigin(url)
-    val checkpointBlocked = when (val check = ScriptCheckpoint.check(code, origin)) {
+    when (val check = ScriptCheckpoint.check(code, origin)) {
         is CheckpointResult.Blocked -> {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
             return ApprovalText.systemDenied(check.reason)
         }
-        CheckpointResult.Allowed -> false
+        CheckpointResult.Allowed -> Unit
     }
     val refs = session.currentRefs()
     val byRef = refs.associateBy { it.ref }
@@ -65,21 +65,17 @@ internal suspend fun WebTools.executeScript(
         pageTitle = context.pageTitle,
     )
     val verdict = interpret(input, interpreter::callModel)
-    if (!verdict.clean && checkpointBlocked) {
-        audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to (verdict.reason ?: "")))
-        return ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
-    }
-    val approval = session.requestScriptApproval(verdict.explanation, verdict.clean, verdict.reason, code)
+    val host = com.example.byokchat.browser.AddressInput.hostOf(url)
+    val approval = session.requestScriptApproval(
+        verdict.explanation, verdict.clean, verdict.reason, code,
+        host = host,
+    )
     if (!approval.isApproved) {
         audit.log(
             auditSessionId(), "script.skipped",
             mapOf("url" to url, "clean" to verdict.clean.toString(), "reason" to (verdict.reason ?: "")),
         )
-        return if (!verdict.clean) {
-            ApprovalText.systemDenied(verdict.reason ?: "It was not verified as safe.")
-        } else {
-            approval.resultText() ?: ApprovalText.userDenied(null)
-        }
+        return approval.resultText() ?: ApprovalText.userDenied(null)
     }
     audit.log(
         auditSessionId(), "script.approved",

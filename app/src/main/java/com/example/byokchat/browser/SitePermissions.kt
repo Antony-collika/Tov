@@ -385,6 +385,21 @@ object FixedAskClassifier {
         ) {
             return FixedAskKind.DELETION
         }
+        val context = (ctx.formAction + " " + ctx.pagePath)
+            .lowercase()
+        if (ctx.action == "enter" || ctx.type.lowercase() == "submit") {
+            when {
+                Regex("(^|[/_\\-])(pay|payment)($|[/_\\-?])")
+                    .containsMatchIn(context) ->
+                    return FixedAskKind.PAYMENT
+                Regex("(^|[/_\\-])(transfer|send-money)($|[/_\\-?])")
+                    .containsMatchIn(context) ->
+                    return FixedAskKind.TRANSFER
+                Regex("(^|[/_\\-])(delete|remove-account)($|[/_\\-?])")
+                    .containsMatchIn(context) ->
+                    return FixedAskKind.DELETION
+            }
+        }
         val words = label.split(Regex("[^\\p{L}\\p{N}]+"))
             .filter { it.isNotEmpty() }
         return when {

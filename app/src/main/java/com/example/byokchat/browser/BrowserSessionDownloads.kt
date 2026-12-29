@@ -41,17 +41,6 @@ data class DownloadFolderAsk(
     val result: CompletableDeferred<DownloadFolder?> = CompletableDeferred(),
 )
 
-data class DownloadApprovalRequest(
-    val fileName: String,
-    val host: String,
-    val mimeType: String,
-    val contentLength: Long,
-    val tabName: String,
-    val result: CompletableDeferred<SiteApproval> = CompletableDeferred(),
-    @Volatile var includeSubdomains: Boolean = false,
-    val warning: String? = null,
-)
-
 fun BrowserSession.resolveDownloadWarning(approved: Boolean) {
     val ask = _downloadWarningAsk.value ?: return
     _downloadWarningAsk.value = null
@@ -278,75 +267,29 @@ internal suspend fun BrowserSession.requestDownloadApproval(
     warning: String? = null,
 ): Boolean {
     val host = downloadHost(tab, event)
-    if (warning == null && DownloadApprovalPolicy.isCovered(
-            host,
-            store?.downloadGrantHosts() ?: emptySet(),
-            store?.downloadGrantSubdomainRoots() ?: emptySet(),
-        )
-    ) return true
-    val generation = taskGeneration
-    val deadline = System.currentTimeMillis() + approvalTimeoutMs
-    var includeSubdomains = false
-    val decision = withTimeoutOrNull(approvalTimeoutMs) {
-        approvalMutex.withLock {
-            if (generation != taskGeneration) return@withLock SiteApproval.Denied
-            val req = DownloadApprovalRequest(
-                fileName = fileName,
-                host = host,
-                mimeType = event.mimeType,
-                contentLength = event.contentLength,
-                tabName = tab.title.ifBlank { host },
-                warning = warning,
-            )
-            _pendingDownloadApproval.value = req
-            auditLog.log(
-                sessionId, "download_approval_requested",
-                mapOf("host" to host, "file" to fileName),
-            )
-            try {
-                val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-                awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
-                    ?: SiteApproval.Denied
-            } finally {
-                includeSubdomains = req.includeSubdomains
-                if (_pendingDownloadApproval.value == req) {
-                    _pendingDownloadApproval.value = null
-                }
-            }
+    val detail = buildString {
+        append("File: ").append(fileName)
+        if (event.mimeType.isNotBlank()) {
+            append("\nType: ").append(event.mimeType)
         }
-    } ?: SiteApproval.Denied
-    if (decision == SiteApproval.ApprovedAlways) {
-        store?.setDownloadGrantHost(host, true)
-        if (includeSubdomains) store?.setDownloadGrantSubdomains(host, true)
+        if (event.contentLength > 0) {
+            append("\nSize: ").append(event.contentLength / 1024)
+                .append(" KB")
+        }
+        append("\nTab: ").append(tab.title.ifBlank { host })
     }
+    val approved = requestDownloadGate(
+        host = host,
+        fileName = fileName,
+        objectDetail = detail,
+        warning = warning,
+    )
     auditLog.log(
         sessionId, "download_approval_answered",
-        mapOf(
-            "host" to host, "decision" to decision.name,
-            "subdomains" to includeSubdomains.toString(),
-        ),
+        mapOf("host" to host, "approved" to approved.toString()),
     )
-    return decision != SiteApproval.Denied
+    return approved
 }
-
-fun BrowserSession.resolveDownloadApproval(decision: SiteApproval, includeSubdomains: Boolean = false) {
-    _pendingDownloadApproval.value?.let { req ->
-        req.includeSubdomains = includeSubdomains
-        req.result.complete(decision)
-    }
-}
-
-fun BrowserSession.downloadGrants(): Pair<Set<String>, Set<String>> =
-    (store?.downloadGrantHosts() ?: emptySet()) to
-        (store?.downloadGrantSubdomainRoots() ?: emptySet())
-
-fun BrowserSession.revokeDownloadGrant(host: String) {
-    store?.setDownloadGrantHost(host, false)
-    store?.setDownloadGrantSubdomains(host, false)
-}
-
-fun BrowserSession.downloadGrantEntries(): List<TimedGrant> =
-    mergedGrantEntries(GrantKind.DOWNLOAD, downloadGrants().first)
 
 internal fun BrowserSession.beginDownload(tab: TabState, event: DriverEvent.Download, fileName: String, chosenFolder: DownloadFolder? = null, owner: DownloadOwner) {
     val entry = DownloadEntry(

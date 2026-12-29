@@ -109,7 +109,7 @@ internal suspend fun BrowserSession.detectLogin(
     }
     val agentRunning = _ownership.value == BrowserOwnership.AgentDriving &&
         _taskBrief.value != null
-    if (agentRunning && isHostApproved(host) && accounts.size == 1 &&
+    if (agentRunning && hasSitePermissionProfile(host) && accounts.size == 1 &&
         browserSettings().passwordAutofill &&
         decision is AutofillPolicy.Decision.Fill
     ) {
@@ -133,7 +133,10 @@ internal suspend fun BrowserSession.detectLogin(
         host = originHost ?: host,
         usernames = accounts.map { it.username },
         warning = warning,
-        lookalike = isLookalikeHost(host, hostPolicy.approvedHosts()),
+        lookalike = isLookalikeHost(
+            host,
+            sitePermissionProfiles().map { it.host }.toSet(),
+        ),
         incognito = tab.mode == TabMode.INCOGNITO,
     )
     if (loginGate == null) {

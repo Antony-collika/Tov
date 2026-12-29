@@ -15,10 +15,10 @@ fun normalizeBrowserHost(raw: String): String {
     return host
 }
 
-fun isLookalikeHost(host: String, approvedHosts: Set<String>): Boolean {
+fun isLookalikeHost(host: String, knownHosts: Set<String>): Boolean {
     val norm = normalizeBrowserHost(host)
     if (norm.isBlank() || norm.length < 4) return false
-    for (approvedRaw in approvedHosts) {
+    for (approvedRaw in knownHosts) {
         val approved = normalizeBrowserHost(approvedRaw)
         if (approved.isBlank() || norm == approved) continue
         if (norm.endsWith(".$approved") || approved.endsWith(".$norm")) continue

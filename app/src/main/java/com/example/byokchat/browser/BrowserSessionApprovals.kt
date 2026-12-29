@@ -1,7 +1,6 @@
 package com.example.byokchat.browser
 
 import android.net.Uri
-import com.example.byokchat.data.isLookalikeHost
 import com.example.byokchat.data.normalizeBrowserHost
 import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.util.awaitingUser
@@ -222,100 +221,6 @@ internal fun BrowserSession.publishDialogHeads() {
     }
 }
 
-fun BrowserSession.fillGrantEntries(): List<TimedGrant> =
-    mergedGrantEntries(GrantKind.FILL, fillGrants().first)
-
-fun BrowserSession.sendGrantEntries(): List<TimedGrant> =
-    mergedGrantEntries(GrantKind.SEND, sendGrants().first)
-
-fun BrowserSession.agentUseGrantEntries(): List<TimedGrant> =
-    mergedGrantEntries(GrantKind.AGENT_USE, approvedHosts())
-
-internal fun BrowserSession.mergedGrantEntries(
-    kind: GrantKind,
-    hosts: Set<String>,
-): List<TimedGrant> {
-    val st = store ?: return hosts.sorted().map { TimedGrant(it, 0L) }
-    val stored = when (kind) {
-        GrantKind.AGENT_USE -> hostPolicy.approvedHosts()
-        GrantKind.FILL -> st.fillGrantHosts()
-        GrantKind.SEND -> st.sendGrantHosts()
-        GrantKind.DOWNLOAD -> st.downloadGrantHosts()
-        GrantKind.UPLOAD -> st.uploadGrantHosts()
-        else -> hosts
-    }
-    return st.grantEntries(kind, stored)
-        .groupBy { HostFamily.bare(it.host) }
-        .map { (bare, entries) ->
-            TimedGrant(bare, entries.maxOf { it.grantedAt })
-        }
-        .sortedBy { it.host }
-}
-
-fun BrowserSession.fillGrants(): Pair<Set<String>, Set<String>> =
-    (store?.fillGrantHosts() ?: emptySet()) to
-        (store?.fillGrantSubdomainRoots() ?: emptySet())
-
-fun BrowserSession.revokeFillGrant(host: String) {
-    store?.setFillGrantHost(host, false)
-    store?.setFillGrantSubdomains(host, false)
-}
-
-fun BrowserSession.sendGrants(): Pair<Set<String>, Set<String>> =
-    (store?.sendGrantHosts() ?: emptySet()) to
-        (store?.sendGrantSubdomainRoots() ?: emptySet())
-
-fun BrowserSession.revokeSendGrant(host: String) {
-    store?.setSendGrantHost(host, false)
-    store?.setSendGrantSubdomains(host, false)
-}
-
-fun BrowserSession.uploadGrants(): Pair<Set<String>, Set<String>> =
-    (store?.uploadGrantHosts() ?: emptySet()) to
-        (store?.uploadGrantSubdomainRoots() ?: emptySet())
-
-fun BrowserSession.revokeUploadGrant(host: String) {
-    store?.setUploadGrantHost(host, false)
-    store?.setUploadGrantSubdomains(host, false)
-}
-
-fun BrowserSession.uploadGrantEntries(): List<TimedGrant> =
-    mergedGrantEntries(GrantKind.UPLOAD, uploadGrants().first)
-
-suspend fun BrowserSession.requestScriptApproval(
-    explanation: String,
-    verdictClean: Boolean,
-    reason: String?,
-    code: String,
-): ApprovalOutcome {
-    val generation = taskGeneration
-    val deadline = System.currentTimeMillis() + approvalTimeoutMs
-    val outcome = withTimeoutOrNull(approvalTimeoutMs) {
-        approvalMutex.withLock {
-            if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
-            val req = ScriptApprovalRequest(explanation, verdictClean, reason, code)
-            _pendingScriptApproval.value = req
-            auditLog.log(sessionId, "script_approval_requested", mapOf("clean" to verdictClean.toString()))
-            try {
-                val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-                awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
-            } finally {
-                if (_pendingScriptApproval.value == req) _pendingScriptApproval.value = null
-            }
-        }
-    }
-    val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
-    auditLog.log(sessionId, "script_approval_answered", mapOf("approved" to answered.isApproved.toString()))
-    return answered
-}
-
-fun BrowserSession.resolveScriptApproval(approved: Boolean, denialReason: String? = null) {
-    _pendingScriptApproval.value?.result?.complete(
-        if (approved) ApprovalOutcome.Approved
-        else ApprovalOutcome.Denied(denialReason),
-    )
-}
-
 internal fun BrowserSession.onTabUnderAttempt(
     tab: TabState,
     rawAttempt: TabUnderAttempt,
@@ -386,17 +291,25 @@ internal fun BrowserSession.onTabUnderAttempt(
     return result
 }
 
-internal fun BrowserSession.shouldHoldRedirect(tab: TabState, url: String): Boolean =
-    RedirectGate.decide(
+
+internal fun BrowserSession.shouldHoldRedirect(
+    tab: TabState,
+    url: String,
+): Boolean {
+    val targetHost = AddressInput.hostOf(url)
+    return RedirectGate.decide(
         aiTab = tab.mode == TabMode.AI_COLLAB,
-        agentDriving = _ownership.value == BrowserOwnership.AgentDriving ||
-            _ownership.value == BrowserOwnership.CheckingChanges,
+        agentDriving =
+            _ownership.value == BrowserOwnership.AgentDriving ||
+                _ownership.value == BrowserOwnership.CheckingChanges,
         currentHost = hostOf(tab.url),
         targetUrl = url,
-        approvedHosts = approvedHosts(),
-        subdomainOptIns = subdomainOptIns(),
-        onceApprovedHosts = onceApprovedHosts.toSet(),
+        profiles = sitePermissionProfiles(),
+        turnAccessGranted = turnGrants.has(
+            currentTurnGrantKey(), targetHost, SiteAction.ACCESS,
+        ),
     ) == RedirectGate.Decision.ASK
+}
 
 internal fun BrowserSession.onRedirectHeld(tab: TabState, url: String) {
     val host = hostOf(url)
@@ -410,25 +323,28 @@ internal fun BrowserSession.onRedirectHeld(tab: TabState, url: String) {
     )
     scope.launch {
         try {
-            when (requestSiteApproval(host)) {
-                SiteApproval.Denied -> {
-                    auditLog.log(
-                        sessionId, "redirect_denied",
-                        mapOf("host" to host),
-                    )
-                    appendNotice(
-                        "Redirect to $host was not approved, " +
-                            "so it was not loaded.",
-                    )
-                }
-                else -> {
-                    auditLog.log(
-                        sessionId, "redirect_approved",
-                        mapOf("host" to host),
-                    )
-                    if (awaitAgentDriving() == null && tab.id in tabsMap) {
-                        runCatching { driverFor(tab).loadUrl(url) }
-                    }
+            val outcome = ensureSiteAccess(
+                host,
+                objectDetail = "Redirect from " +
+                    hostOf(tab.url).ifBlank { "the current page" } +
+                    " to $host.",
+            )
+            if (!outcome.isApproved) {
+                auditLog.log(
+                    sessionId, "redirect_denied",
+                    mapOf("host" to host),
+                )
+                appendNotice(
+                    "Redirect to $host was not approved, " +
+                        "so it was not loaded.",
+                )
+            } else {
+                auditLog.log(
+                    sessionId, "redirect_approved",
+                    mapOf("host" to host),
+                )
+                if (awaitAgentDriving() == null && tab.id in tabsMap) {
+                    runCatching { driverFor(tab).loadUrl(url) }
                 }
             }
         } finally {
@@ -439,117 +355,406 @@ internal fun BrowserSession.onRedirectHeld(tab: TabState, url: String) {
     }
 }
 
-suspend fun BrowserSession.requestSiteApproval(host: String): SiteApproval {
-    val norm = normalizeBrowserHost(host)
+data class SiteGateOutcome(
+    val outcome: ApprovalOutcome,
+    val asked: Boolean = false,
+)
+
+fun BrowserSession.sitePermissionProfiles():
+    List<SitePermissionProfile> =
+    store?.sitePermissionProfiles() ?: inMemorySiteProfiles
+
+fun BrowserSession.siteProfileFor(
+    host: String,
+    includeExpired: Boolean = false,
+): SitePermissionProfile? = SitePermissionProfiles.find(
+    sitePermissionProfiles(),
+    normalizeBrowserHost(host),
+    System.currentTimeMillis(),
+    includeExpired,
+)
+
+fun BrowserSession.hasSitePermissionProfile(host: String): Boolean =
+    siteProfileFor(host) != null
+
+fun BrowserSession.saveSitePermissionProfile(
+    profile: SitePermissionProfile,
+) {
+    if (store != null) {
+        store.saveSitePermissionProfile(profile)
+    } else {
+        inMemorySiteProfiles = SitePermissionProfiles.upsert(
+            inMemorySiteProfiles, profile,
+        )
+    }
+    auditLog.log(
+        sessionId, "site_permission_saved",
+        mapOf(
+            "host" to profile.host,
+            "mode" to profile.mode.name,
+            "subdomains" to profile.includeSubdomains.toString(),
+        ),
+    )
+}
+
+fun BrowserSession.revokeSitePermissionProfile(host: String) {
+    val root = HostFamily.bare(normalizeBrowserHost(host))
+    if (store != null) {
+        store.removeSitePermissionProfile(root)
+    } else {
+        inMemorySiteProfiles = inMemorySiteProfiles.filterNot {
+            HostFamily.bare(it.host) == root
+        }
+    }
+    auditLog.log(
+        sessionId, "site_permission_revoked", mapOf("host" to root),
+    )
+}
+
+fun BrowserSession.updateSitePermissionProfile(
+    host: String,
+    choice: SiteModeChoice,
+): SitePermissionProfile {
+    val now = System.currentTimeMillis()
+    val existing = siteProfileFor(host, includeExpired = true)
+    val profile = SitePermissionProfile(
+        host = HostFamily.bare(normalizeBrowserHost(host)),
+        mode = choice.mode,
+        customLevels = if (choice.mode == SiteMode.CUSTOM) {
+            choice.levels
+        } else {
+            null
+        },
+        includeSubdomains = choice.includeSubdomains,
+        createdAt = existing?.createdAt?.takeIf { it > 0 } ?: now,
+        updatedAt = now,
+        expiresAt = SitePermissionProfiles.expiryFrom(
+            now, browserSettings().sitePermissionDurationDays,
+        ),
+    )
+    saveSitePermissionProfile(profile)
+    turnGrants.grant(
+        currentTurnGrantKey(), profile, profile.thisTurnActions(),
+    )
+    return profile
+}
+
+internal fun BrowserSession.currentTurnGrantKey(): TurnGrantKey {
+    val live = _liveBrowserTask.value
+    if (live != null) {
+        return TurnGrantKey(
+            live.conversationId,
+            live.turnId.ifBlank { live.runKey },
+        )
+    }
+    return TurnGrantKey(
+        currentConversationId ?: "browser",
+        browserOwnerRunKey ?: lastAgentRunKey ?: "task",
+    )
+}
+
+internal fun BrowserSession.approvalContextDetail(
+    host: String,
+    actionLabel: String,
+    objectDetail: String,
+    consequence: String,
+    why: String,
+): String = buildString {
+    append("Site: ").append(host.ifBlank { "this site" })
+    val task = _taskBrief.value?.takeIf { it.isNotBlank() }
+    val agentName = _liveBrowserTask.value?.agentName
+    if (task != null || agentName != null) {
+        append("\nAgent task: ")
+        if (agentName != null) append(agentName).append(" — ")
+        append(task ?: "Browsing task")
+    }
+    append("\nAction: ").append(actionLabel)
+    if (objectDetail.isNotBlank()) {
+        append("\n").append(objectDetail.trim())
+    }
+    append("\nIf you allow: ").append(consequence)
+    append("\nWhy asking: ").append(why)
+}
+
+suspend fun BrowserSession.ensureAgentWebOnboarding() {
+    if (agentWebOnboardingShown) return
+    val settings = browserSettings()
+    if (settings.agentWebOnboardingDone) {
+        agentWebOnboardingShown = true
+        return
+    }
+    agentWebOnboardingShown = true
+    store?.saveSettings(
+        settings.copy(agentWebOnboardingDone = true),
+    )
+    cachedGateSettings = null
     val generation = taskGeneration
     val deadline = System.currentTimeMillis() + approvalTimeoutMs
-    var includeSubdomains = false
-    val decision = withTimeoutOrNull(approvalTimeoutMs) {
+    val choice = withTimeoutOrNull(approvalTimeoutMs) {
         approvalMutex.withLock {
-            if (generation != taskGeneration) return@withLock SiteApproval.Denied
-            val req = SiteApprovalRequest(norm, isLookalikeHost(norm, hostPolicy.approvedHosts()))
-            _pendingSiteApproval.value = req
+            if (generation != taskGeneration) {
+                return@withLock null
+            }
+            val req = AgentWebOnboardingRequest(
+                initialMode = settings.defaultSiteMode,
+                initialDurationDays =
+                    settings.sitePermissionDurationDays,
+            )
+            _pendingOnboarding.value = req
             try {
-                val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-                awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
-                    ?: SiteApproval.Denied
+                val remaining =
+                    (deadline - System.currentTimeMillis())
+                        .coerceAtLeast(1)
+                awaitingUser {
+                    withTimeoutOrNull(remaining) { req.result.await() }
+                }
             } finally {
-                includeSubdomains = req.includeSubdomains
-                if (_pendingSiteApproval.value == req) _pendingSiteApproval.value = null
+                if (_pendingOnboarding.value == req) {
+                    _pendingOnboarding.value = null
+                }
             }
         }
-    } ?: SiteApproval.Denied
-    applySiteDecision(norm, decision, includeSubdomains)
-    auditLog.log(sessionId, "site_approval_answered", mapOf("host" to norm, "decision" to decision.name))
-    return decision
-}
-
-fun BrowserSession.isHostApproved(host: String): Boolean {
-    val h = normalizeBrowserHost(host)
-    if (h in onceApprovedHosts) return true
-    return HostFamily.matches(h, approvedHosts(), store?.subdomainOptIns() ?: emptySet())
-}
-
-fun BrowserSession.approvedHosts(): Set<String> {
-    val all = hostPolicy.approvedHosts()
-    val st = store ?: return all
-    return st.activeGrantHosts(GrantKind.AGENT_USE, all)
-}
-
-fun BrowserSession.subdomainOptIns(): Set<String> = store?.subdomainOptIns() ?: emptySet()
-
-fun BrowserSession.adBlockAllowlist(): Set<String> =
-    adBlockAllowlistCache ?: (store?.adBlockAllowlist() ?: emptySet())
-        .also { adBlockAllowlistCache = it }
-
-fun BrowserSession.isAdBlockAllowlisted(host: String): Boolean =
-    AdBlock.isAllowlisted(host, adBlockAllowlist())
-
-fun BrowserSession.setAdBlockAllowlisted(host: String, allowlisted: Boolean) {
-    store?.setAdBlockAllowlisted(host, allowlisted)
-    adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
-    drivers.values.filterIsInstance<WebViewDriver>().forEach {
-        it.applyAdBlock()
-        it.applyYouTubeAdBlock()
     }
-    refreshAutoRunScripts(stopCurrentRuns = true)
-}
-
-fun BrowserSession.blockedCountOnActivePage(): Int {
-    val tab = viewedTab() ?: return 0
-    return (drivers[tab.id] as? WebViewDriver)?.blockedCountOnPage() ?: 0
-}
-
-data class HostImportResult(val imported: List<String>, val invalid: List<String>)
-
-fun BrowserSession.importApprovedHosts(text: String): HostImportResult {
-    val parsed = HostListText.parse(text)
-    parsed.hosts.forEach { host ->
-        HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
-        store?.recordGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
+    if (choice != null) {
+        val current = browserSettings()
+        store?.saveSettings(
+            current.copy(
+                agentWebOnboardingDone = true,
+                defaultSiteMode = choice.mode,
+                sitePermissionDurationDays =
+                    SitePermissionProfiles.normalizeDurationDays(
+                        choice.durationDays,
+                    ),
+            ),
+        )
+        cachedGateSettings = null
     }
-    parsed.subdomainRoots.forEach { store?.setSubdomainOptIn(it, true) }
     auditLog.log(
-        sessionId, "allowlist_import",
-        mapOf("imported" to parsed.hosts.size.toString(), "invalid" to parsed.invalid.size.toString()),
+        sessionId, "agent_web_onboarding_done",
+        mapOf("chosen" to (choice != null).toString()),
     )
-    return HostImportResult(parsed.hosts, parsed.invalid)
 }
 
-fun BrowserSession.exportApprovedHosts(): String =
-    HostListText.format(hostPolicy.approvedHosts(), store?.subdomainOptIns() ?: emptySet())
-
-fun BrowserSession.revokeHostApproval(host: String) {
-    HostFamily.variants(host).forEach { hostPolicy.setApproved(it, false) }
-    store?.removeGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
-    store?.setSubdomainOptIn(host, false)
-    onceApprovedHosts.remove(normalizeBrowserHost(host))
+fun BrowserSession.markAgentWebOnboardingDone() {
+    agentWebOnboardingShown = true
+    val current = browserSettings()
+    if (!current.agentWebOnboardingDone) {
+        saveBrowserSettings(
+            current.copy(agentWebOnboardingDone = true),
+        )
+    }
 }
 
-internal fun BrowserSession.applySiteDecision(host: String, decision: SiteApproval, includeSubdomains: Boolean = false) {
-    when (decision) {
-        SiteApproval.ApprovedAlways -> {
-            HostFamily.variants(host).forEach { hostPolicy.setApproved(it, true) }
-            store?.recordGrant(GrantKind.AGENT_USE, HostFamily.variants(host))
-            if (includeSubdomains) store?.setSubdomainOptIn(host, true)
+fun BrowserSession.resolveOnboarding(
+    choice: AgentWebOnboardingChoice?,
+) {
+    _pendingOnboarding.value?.result?.complete(choice)
+}
+
+internal suspend fun BrowserSession.requestSiteModeChoice(
+    host: String,
+    expired: Boolean,
+): SiteModeChoice? {
+    val generation = taskGeneration
+    val deadline = System.currentTimeMillis() + approvalTimeoutMs
+    val choice = withTimeoutOrNull(approvalTimeoutMs) {
+        approvalMutex.withLock {
+            if (generation != taskGeneration) {
+                return@withLock null
+            }
+            val req = SiteApprovalRequest(
+                host = host,
+                initialMode = browserSettings().defaultSiteMode,
+                expired = expired,
+            )
+            _pendingSiteApproval.value = req
+            try {
+                val remaining =
+                    (deadline - System.currentTimeMillis())
+                        .coerceAtLeast(1)
+                awaitingUser {
+                    withTimeoutOrNull(remaining) { req.result.await() }
+                }
+            } finally {
+                if (_pendingSiteApproval.value == req) {
+                    _pendingSiteApproval.value = null
+                }
+            }
         }
-        SiteApproval.ApprovedOnce -> onceApprovedHosts += host
-        SiteApproval.Denied -> Unit
+    }
+    auditLog.log(
+        sessionId, "site_permission_answered",
+        mapOf(
+            "host" to host,
+            "mode" to (choice?.mode?.name ?: "denied"),
+            "expired" to expired.toString(),
+        ),
+    )
+    return choice
+}
+
+fun BrowserSession.resolveSiteApproval(choice: SiteModeChoice?) {
+    _pendingSiteApproval.value?.result?.complete(choice)
+}
+
+internal suspend fun BrowserSession.ensureSiteProfile(
+    host: String,
+): SitePermissionProfile? {
+    val norm = normalizeBrowserHost(host)
+    if (norm.isBlank()) return null
+    ensureAgentWebOnboarding()
+    siteProfileFor(norm)?.let { return it }
+    val expired = siteProfileFor(norm, includeExpired = true)
+    val choice = requestSiteModeChoice(
+        HostFamily.bare(norm), expired = expired != null,
+    ) ?: return null
+    return updateSitePermissionProfile(norm, choice)
+}
+
+suspend fun BrowserSession.gateSiteAction(
+    host: String,
+    action: SiteAction,
+    actionLabel: String,
+    objectDetail: String = "",
+    consequence: String,
+    alwaysAskLabel: String? = null,
+): SiteGateOutcome {
+    val norm = normalizeBrowserHost(host)
+    if (norm.isBlank()) {
+        return SiteGateOutcome(ApprovalOutcome.Approved)
+    }
+    val profile = ensureSiteProfile(norm)
+        ?: return SiteGateOutcome(
+            ApprovalOutcome.Denied(
+                "The user did not choose permissions for $norm, " +
+                    "so this step was not done.",
+            ),
+            asked = true,
+        )
+    val key = currentTurnGrantKey()
+    val decision = SiteGate.decide(
+        profile, action,
+        turnGranted = turnGrants.has(key, norm, action),
+        now = System.currentTimeMillis(),
+    )
+    return when (decision) {
+        SiteGateDecision.ALLOW ->
+            SiteGateOutcome(ApprovalOutcome.Approved)
+        SiteGateDecision.BLOCK -> SiteGateOutcome(
+            ApprovalOutcome.SystemDenied(
+                "${action.label} is set to Block for " +
+                    "${profile.host}, so this step was not done. " +
+                    "The user can change it in Browser settings, " +
+                    "under Agent access.",
+            ),
+        )
+        SiteGateDecision.ASK_THIS_TURN_GROUP -> {
+            val actions = profile.thisTurnActions()
+            val outcome = requestApproval(
+                actionLabel = actionLabel,
+                host = norm,
+                allowLabel = "Allow for this turn",
+                alwaysAskLabel = alwaysAskLabel,
+                detail = approvalContextDetail(
+                    host = norm,
+                    actionLabel = actionLabel,
+                    objectDetail = objectDetail,
+                    consequence = consequence +
+                        " This also allows, for this turn only: " +
+                        actions.joinToString(", ") { it.label } +
+                        ".",
+                    why = "These actions are set to This turn " +
+                        "for ${profile.host}, and this turn has " +
+                        "not been allowed yet.",
+                ),
+            )
+            if (outcome.isApproved) {
+                turnGrants.grant(key, profile, actions)
+            }
+            SiteGateOutcome(outcome, asked = true)
+        }
+        SiteGateDecision.ASK_ONCE -> {
+            val outcome = requestApproval(
+                actionLabel = actionLabel,
+                host = norm,
+                allowLabel = "Allow once",
+                alwaysAskLabel = alwaysAskLabel,
+                detail = approvalContextDetail(
+                    host = norm,
+                    actionLabel = actionLabel,
+                    objectDetail = objectDetail,
+                    consequence = consequence,
+                    why = "${action.label} is set to Once for " +
+                        "${profile.host}, so it asks every time.",
+                ),
+            )
+            SiteGateOutcome(outcome, asked = true)
+        }
+        SiteGateDecision.ASK_NEW_SITE -> SiteGateOutcome(
+            ApprovalOutcome.Denied(
+                "Permissions for $norm expired, so this step " +
+                    "was not done.",
+            ),
+            asked = true,
+        )
     }
 }
 
-fun BrowserSession.resolveSiteApproval(decision: SiteApproval, includeSubdomains: Boolean = false) {
-    _pendingSiteApproval.value?.let { req ->
-        req.includeSubdomains = includeSubdomains
-        req.result.complete(decision)
+suspend fun BrowserSession.ensureSiteAccess(
+    host: String,
+    objectDetail: String = "",
+): ApprovalOutcome = gateSiteAction(
+    host = host,
+    action = SiteAction.ACCESS,
+    actionLabel = "Open ${normalizeBrowserHost(host)}",
+    objectDetail = objectDetail,
+    consequence = "The agent opens and reads this site.",
+).outcome
+
+internal suspend fun BrowserSession.requestFixedApproval(
+    host: String,
+    kind: FixedAskKind,
+    actionLabel: String,
+    objectDetail: String = "",
+): ApprovalOutcome {
+    val norm = normalizeBrowserHost(host)
+    if (norm.isNotBlank() && ensureSiteProfile(norm) == null) {
+        return ApprovalOutcome.Denied(
+            "The user did not choose permissions for $norm, " +
+                "so this step was not done.",
+        )
     }
+    return requestApproval(
+        actionLabel = actionLabel,
+        host = norm.ifBlank { null },
+        allowLabel = "Allow once",
+        detail = approvalContextDetail(
+            host = norm,
+            actionLabel = actionLabel,
+            objectDetail = objectDetail,
+            consequence = when (kind) {
+                FixedAskKind.PAYMENT ->
+                    "The payment step goes ahead on this site."
+                FixedAskKind.DELETION ->
+                    "The deletion step goes ahead on this site."
+                FixedAskKind.TRANSFER ->
+                    "The transfer step goes ahead on this site."
+            },
+            why = "${kind.label} always asks, in every mode. " +
+                "This cannot be changed in site permissions.",
+        ),
+    )
 }
 
 suspend fun BrowserSession.requestSensitiveApproval(
     actionLabel: String,
     detail: String = "",
-): ApprovalOutcome =
-    requestApproval(actionLabel, fillHost = null, detail = detail)
+): ApprovalOutcome = requestApproval(
+    actionLabel = actionLabel,
+    host = null,
+    allowLabel = "Allow once",
+    detail = detail,
+)
 
 suspend fun BrowserSession.requestFillApproval(
     host: String,
@@ -557,147 +762,182 @@ suspend fun BrowserSession.requestFillApproval(
     detail: String = "",
     items: List<FillApprovalItem> = emptyList(),
     formApproval: Boolean = false,
+    formPreApproved: Boolean = false,
 ): ApprovalOutcome {
     val norm = normalizeBrowserHost(host)
     val rules = fieldFillingRules()
-    val granted = hasFillGrant(norm)
+    val profile = siteProfileFor(norm)
     val results = items.map {
-        FieldFillingRules.decide(it.identity, rules, granted)
-    }
-    results.firstOrNull { it.decision == FillGateDecision.LOCKED }?.let {
-        return ApprovalOutcome.SystemDenied(
-            "That field is locked, so it cannot be filled.",
+        FieldFillingRules.decide(
+            it.identity, rules, siteGranted = profile != null,
         )
     }
-    results.firstOrNull { it.decision == FillGateDecision.NEVER }?.let {
-        return ApprovalOutcome.SystemDenied(
-            "Your field filling rule says never fill " +
-                "\"${it.rule?.label ?: "this field"}\".",
+    results.firstOrNull { it.decision == FillGateDecision.LOCKED }
+        ?.let {
+            return ApprovalOutcome.SystemDenied(
+                "That field is locked, so it cannot be filled.",
+            )
+        }
+    results.firstOrNull { it.decision == FillGateDecision.NEVER }
+        ?.let {
+            return ApprovalOutcome.SystemDenied(
+                "Your field filling rule says never fill " +
+                    "\"${it.rule?.label ?: "this field"}\".",
+            )
+        }
+    if (formPreApproved) return ApprovalOutcome.Approved
+    val askRule = items.zip(results).firstOrNull {
+        it.second.decision == FillGateDecision.ASK &&
+            it.second.rule?.action ==
+            FieldRuleAction.ASK_EVERY_TIME
+    }
+    if (askRule != null) {
+        if (ensureSiteProfile(norm) == null) {
+            return ApprovalOutcome.Denied(
+                "The user did not choose permissions for $norm, " +
+                    "so the field was not filled.",
+            )
+        }
+        return requestApproval(
+            actionLabel = actionLabel,
+            host = norm,
+            allowLabel = "Allow once",
+            detail = approvalContextDetail(
+                host = norm,
+                actionLabel = actionLabel,
+                objectDetail = detail,
+                consequence = "The field is filled on this site.",
+                why = "Your field filling rule says ask every " +
+                    "time for \"${askRule.second.rule?.label}\". " +
+                    "Field filling rules win over the site mode.",
+            ),
         )
     }
-    if (items.isNotEmpty() &&
+    val allowRule = results.any {
+        it.decision == FillGateDecision.ALLOW && it.rule != null
+    }
+    if (allowRule && items.isNotEmpty() &&
         results.all { it.decision == FillGateDecision.ALLOW }
     ) {
-        return ApprovalOutcome.Approved
+        return if (ensureSiteProfile(norm) != null) {
+            ApprovalOutcome.Approved
+        } else {
+            ApprovalOutcome.Denied(
+                "The user did not choose permissions for $norm, " +
+                    "so the field was not filled.",
+            )
+        }
     }
-    val alwaysAskLabel = items.zip(results)
-        .firstOrNull { it.second.decision == FillGateDecision.ASK }
-        ?.first?.identity?.displayLabel
-    return requestApproval(
-        actionLabel,
-        fillHost = norm.ifBlank { null },
-        detail = detail,
-        fillForm = formApproval,
+    val alwaysAskLabel = items.firstOrNull()
+        ?.identity?.displayLabel
+    return gateSiteAction(
+        host = norm,
+        action = SiteAction.FILL,
+        actionLabel = actionLabel,
+        objectDetail = detail,
+        consequence = if (formApproval || items.size > 1) {
+            "The fields in this form are filled on this site."
+        } else {
+            "The field is filled on this site."
+        },
         alwaysAskLabel = alwaysAskLabel,
-    )
-}
-
-suspend fun BrowserSession.requestSendApproval(
-    host: String,
-    actionLabel: String,
-    detail: String = "",
-): ApprovalOutcome {
-    val norm = normalizeBrowserHost(host)
-    if (norm.isNotBlank() && HostFamily.matches(
-            norm,
-            store?.sendGrantHosts() ?: emptySet(),
-            store?.sendGrantSubdomainRoots() ?: emptySet(),
-        )
-    ) {
-        return ApprovalOutcome.Approved
-    }
-    return requestApproval(
-        actionLabel,
-        fillHost = null,
-        sendHost = norm.ifBlank { null },
-        detail = detail,
-    )
+    ).outcome
 }
 
 internal suspend fun BrowserSession.requestUploadApproval(
     host: String,
     fileName: String,
     targetLabel: String,
-): ApprovalOutcome {
-    val norm = normalizeBrowserHost(host)
-    if (norm.isNotBlank() && HostFamily.matches(
-            norm,
-            store?.uploadGrantHosts() ?: emptySet(),
-            store?.uploadGrantSubdomainRoots() ?: emptySet(),
-        )
-    ) {
-        return ApprovalOutcome.Approved
-    }
-    return requestApproval(
-        "Upload \"$fileName\" to ${norm.ifBlank { "this site" }}",
-        fillHost = null,
-        uploadHost = norm.ifBlank { null },
-        detail = "Site: ${norm.ifBlank { "this site" }}\n" +
-            "File: $fileName\n" +
-            "Upload input: $targetLabel\n" +
-            "Only this playground file is uploaded.",
+): ApprovalOutcome = gateSiteAction(
+    host = host,
+    action = SiteAction.UPLOAD,
+    actionLabel = "Upload \"$fileName\" to " +
+        normalizeBrowserHost(host).ifBlank { "this site" },
+    objectDetail = "File: $fileName\nUpload input: $targetLabel",
+    consequence = "Only this playground file is attached " +
+        "to the upload input. It is sent when the page " +
+        "submits it.",
+).outcome
+
+internal suspend fun BrowserSession.requestDownloadGate(
+    host: String,
+    fileName: String,
+    objectDetail: String,
+    warning: String?,
+): Boolean {
+    val gate = gateSiteAction(
+        host = host,
+        action = SiteAction.DOWNLOAD,
+        actionLabel = "Download \"$fileName\" from " +
+            normalizeBrowserHost(host).ifBlank { "this site" },
+        objectDetail = objectDetail +
+            if (warning != null) "\nWarning: $warning" else "",
+        consequence = "The file is downloaded to the agent " +
+            "download folder.",
     )
+    if (!gate.outcome.isApproved) return false
+    if (warning != null && !gate.asked) {
+        val outcome = requestApproval(
+            actionLabel = "Download \"$fileName\"?",
+            host = normalizeBrowserHost(host),
+            allowLabel = "Download anyway",
+            detail = approvalContextDetail(
+                host = normalizeBrowserHost(host),
+                actionLabel = "Download \"$fileName\"",
+                objectDetail = objectDetail + "\nWarning: $warning",
+                consequence = "The file is downloaded to the " +
+                    "agent download folder.",
+                why = "This kind of file can be dangerous, " +
+                    "so it warns every time, even when " +
+                    "downloads are allowed on this site.",
+            ),
+        )
+        return outcome.isApproved
+    }
+    return true
 }
 
 internal suspend fun BrowserSession.requestApproval(
     actionLabel: String,
-    fillHost: String?,
-    sendHost: String? = null,
-    uploadHost: String? = null,
+    host: String?,
+    allowLabel: String = "Allow once",
     detail: String = "",
-    fillForm: Boolean = false,
     alwaysAskLabel: String? = null,
 ): ApprovalOutcome {
     val generation = taskGeneration
     val deadline = System.currentTimeMillis() + approvalTimeoutMs
-    var approvedAlways = false
-    var includeSubdomains = false
     var alwaysAsk = false
     val outcome = withTimeoutOrNull(approvalTimeoutMs) {
         approvalMutex.withLock {
-            if (generation != taskGeneration) return@withLock ApprovalOutcome.Cancelled
+            if (generation != taskGeneration) {
+                return@withLock ApprovalOutcome.Cancelled
+            }
             val req = SensitiveApprovalRequest(
-                actionLabel, detail = detail,
-                fillHost = fillHost, sendHost = sendHost,
-                uploadHost = uploadHost, fillForm = fillForm,
+                actionLabel = actionLabel,
+                detail = detail,
+                host = host,
+                allowLabel = allowLabel,
                 alwaysAskLabel = alwaysAskLabel,
             )
             _pendingSensitiveApproval.value = req
-            auditLog.log(sessionId, "sensitive_approval_requested", mapOf("label" to actionLabel))
+            auditLog.log(
+                sessionId, "approval_requested",
+                mapOf("label" to actionLabel),
+            )
             try {
-                val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-                awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
+                val remaining =
+                    (deadline - System.currentTimeMillis())
+                        .coerceAtLeast(1)
+                awaitingUser {
+                    withTimeoutOrNull(remaining) { req.result.await() }
+                }
             } finally {
-                approvedAlways = req.approvedAlways
-                includeSubdomains = req.includeSubdomains
                 alwaysAsk = req.alwaysAsk
-                if (_pendingSensitiveApproval.value == req) _pendingSensitiveApproval.value = null
+                if (_pendingSensitiveApproval.value == req) {
+                    _pendingSensitiveApproval.value = null
+                }
             }
         }
-    }
-    if (outcome?.isApproved == true && approvedAlways && fillHost != null) {
-        store?.setFillGrantHost(fillHost, true)
-        if (includeSubdomains) store?.setFillGrantSubdomains(fillHost, true)
-        auditLog.log(
-            sessionId, "fill_grant_saved",
-            mapOf("host" to fillHost, "subdomains" to includeSubdomains.toString()),
-        )
-    }
-    if (outcome?.isApproved == true && approvedAlways && sendHost != null) {
-        store?.setSendGrantHost(sendHost, true)
-        if (includeSubdomains) store?.setSendGrantSubdomains(sendHost, true)
-        auditLog.log(
-            sessionId, "send_grant_saved",
-            mapOf("host" to sendHost, "subdomains" to includeSubdomains.toString()),
-        )
-    }
-    if (outcome?.isApproved == true && approvedAlways && uploadHost != null) {
-        store?.setUploadGrantHost(uploadHost, true)
-        if (includeSubdomains) store?.setUploadGrantSubdomains(uploadHost, true)
-        auditLog.log(
-            sessionId, "upload_grant_saved",
-            mapOf("host" to uploadHost, "subdomains" to includeSubdomains.toString()),
-        )
     }
     if (alwaysAsk && alwaysAskLabel != null) {
         store?.saveFieldFillingRule(
@@ -708,26 +948,21 @@ internal suspend fun BrowserSession.requestApproval(
                 createdAt = System.currentTimeMillis(),
             ),
         )
-        auditLog.log(
-            sessionId, "field_rule_saved",
-            mapOf("label" to alwaysAskLabel),
-        )
     }
     val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
-    auditLog.log(sessionId, "sensitive_approval_answered", mapOf("approved" to answered.isApproved.toString()))
+    auditLog.log(
+        sessionId, "approval_answered",
+        mapOf("approved" to answered.isApproved.toString()),
+    )
     return answered
 }
 
 fun BrowserSession.resolveSensitiveApproval(
     approved: Boolean,
-    approvedAlways: Boolean = false,
-    includeSubdomains: Boolean = false,
     denialReason: String? = null,
     alwaysAsk: Boolean = false,
 ) {
     _pendingSensitiveApproval.value?.let { req ->
-        req.approvedAlways = approved && approvedAlways
-        req.includeSubdomains = includeSubdomains
         req.alwaysAsk = alwaysAsk
         req.result.complete(
             if (approved) ApprovalOutcome.Approved
@@ -736,25 +971,218 @@ fun BrowserSession.resolveSensitiveApproval(
     }
 }
 
+suspend fun BrowserSession.requestScriptApproval(
+    explanation: String,
+    verdictClean: Boolean,
+    reason: String?,
+    code: String,
+    host: String = "",
+    scriptName: String = "",
+): ApprovalOutcome {
+    val norm = normalizeBrowserHost(host)
+    if (norm.isNotBlank()) {
+        val profile = ensureSiteProfile(norm)
+            ?: return ApprovalOutcome.Denied(
+                "The user did not choose permissions for $norm, " +
+                    "so the script was not run.",
+            )
+        if (profile.level(SiteAction.SCRIPTS) ==
+            PermissionLevel.BLOCK
+        ) {
+            return ApprovalOutcome.SystemDenied(
+                "Scripts are set to Block for ${profile.host}, " +
+                    "so this script was not run. The user can " +
+                    "change it in Browser settings, under " +
+                    "Agent access.",
+            )
+        }
+    } else {
+        ensureAgentWebOnboarding()
+    }
+    val generation = taskGeneration
+    val deadline = System.currentTimeMillis() + approvalTimeoutMs
+    val label = if (scriptName.isNotBlank()) {
+        "Run script \"$scriptName\""
+    } else {
+        "Run a script on ${norm.ifBlank { "this site" }}"
+    }
+    val outcome = withTimeoutOrNull(approvalTimeoutMs) {
+        approvalMutex.withLock {
+            if (generation != taskGeneration) {
+                return@withLock ApprovalOutcome.Cancelled
+            }
+            val req = ScriptApprovalRequest(
+                explanation = explanation,
+                verdictClean = verdictClean,
+                reason = reason,
+                code = code,
+                detail = approvalContextDetail(
+                    host = norm,
+                    actionLabel = label,
+                    objectDetail = explanation,
+                    consequence = "The script runs on this page. " +
+                        "It can read and change what is on " +
+                        "the page.",
+                    why = "New or changed scripts always ask " +
+                        "again, even when Scripts is set to " +
+                        "This site.",
+                ),
+            )
+            _pendingScriptApproval.value = req
+            auditLog.log(
+                sessionId, "script_approval_requested",
+                mapOf("clean" to verdictClean.toString()),
+            )
+            try {
+                val remaining =
+                    (deadline - System.currentTimeMillis())
+                        .coerceAtLeast(1)
+                awaitingUser {
+                    withTimeoutOrNull(remaining) { req.result.await() }
+                }
+            } finally {
+                if (_pendingScriptApproval.value == req) {
+                    _pendingScriptApproval.value = null
+                }
+            }
+        }
+    }
+    val answered = outcome ?: ApprovalOutcome.TimedOut(approvalTimeoutMs)
+    auditLog.log(
+        sessionId, "script_approval_answered",
+        mapOf("approved" to answered.isApproved.toString()),
+    )
+    return answered
+}
+
+fun BrowserSession.resolveScriptApproval(
+    approved: Boolean,
+    denialReason: String? = null,
+) {
+    _pendingScriptApproval.value?.result?.complete(
+        if (approved) ApprovalOutcome.Approved
+        else ApprovalOutcome.Denied(denialReason),
+    )
+}
+
+suspend fun BrowserSession.requestSavedScriptGate(
+    host: String,
+    scriptName: String,
+): ApprovalOutcome = gateSiteAction(
+    host = host,
+    action = SiteAction.SCRIPTS,
+    actionLabel = "Run saved script \"$scriptName\"",
+    objectDetail = "Saved script: $scriptName",
+    consequence = "The saved script runs on this page.",
+).outcome
+
+internal fun BrowserSession.onLoginSuccess(
+    tabId: String,
+    host: String,
+    incognito: Boolean,
+) {
+    if (incognito) return
+    val norm = HostFamily.bare(normalizeBrowserHost(host))
+    if (norm.isBlank()) return
+    val key = "$tabId|$norm"
+    synchronized(loginOfferKeys) {
+        if (!loginOfferKeys.add(key)) return
+    }
+    scope.launch {
+        try {
+            val deadline =
+                System.currentTimeMillis() + approvalTimeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                val saveBox = passwordBoxes.value[tabId]
+                val busy = _pendingSiteApproval.value != null ||
+                    _pendingSensitiveApproval.value != null ||
+                    _pendingScriptApproval.value != null ||
+                    _pendingOnboarding.value != null ||
+                    _pendingLoginOffer.value != null
+                if (saveBox?.kind != PasswordBoxKind.SAVE && !busy) {
+                    break
+                }
+                delay(300)
+            }
+            if (tabId !in tabsMap) return@launch
+            val generation = taskGeneration
+            val choice = withTimeoutOrNull(approvalTimeoutMs) {
+                approvalMutex.withLock {
+                    if (generation != taskGeneration &&
+                        _taskBrief.value != null
+                    ) {
+                        return@withLock null
+                    }
+                    val req = LoginPermissionOfferRequest(
+                        host = norm,
+                        currentProfile = siteProfileFor(
+                            norm, includeExpired = true,
+                        ),
+                    )
+                    _pendingLoginOffer.value = req
+                    try {
+                        awaitingUser {
+                            withTimeoutOrNull(approvalTimeoutMs) {
+                                req.result.await()
+                            }
+                        }
+                    } finally {
+                        if (_pendingLoginOffer.value == req) {
+                            _pendingLoginOffer.value = null
+                        }
+                    }
+                }
+            }
+            if (choice != null) {
+                updateSitePermissionProfile(norm, choice)
+            }
+            auditLog.log(
+                sessionId, "login_permission_offer_answered",
+                mapOf(
+                    "host" to norm,
+                    "changed" to (choice != null).toString(),
+                ),
+            )
+        } finally {
+            synchronized(loginOfferKeys) { loginOfferKeys.remove(key) }
+        }
+    }
+}
+
+fun BrowserSession.resolveLoginOffer(choice: SiteModeChoice?) {
+    _pendingLoginOffer.value?.result?.complete(choice)
+}
+
 suspend fun BrowserSession.requestUserScriptApproval(
     draft: UserScriptDraft,
     explanation: String = "",
     verdictClean: Boolean = true,
 ): UserScriptApprovalOutcome {
+    ensureAgentWebOnboarding()
     val generation = taskGeneration
     val deadline = System.currentTimeMillis() + approvalTimeoutMs
     val outcome = withTimeoutOrNull(approvalTimeoutMs) {
         approvalMutex.withLock {
-            if (generation != taskGeneration) return@withLock UserScriptApprovalOutcome.Cancelled
-            val req = UserScriptApprovalRequest(draft, explanation = explanation, verdictClean = verdictClean)
+            if (generation != taskGeneration) {
+                return@withLock UserScriptApprovalOutcome.Cancelled
+            }
+            val req = UserScriptApprovalRequest(
+                draft,
+                explanation = explanation,
+                verdictClean = verdictClean,
+            )
             _pendingUserScriptApproval.value = req
             auditLog.log(
                 sessionId, "user_script_approval_requested",
                 mapOf("name" to draft.name),
             )
             try {
-                val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-                awaitingUser { withTimeoutOrNull(remaining) { req.result.await() } }
+                val remaining =
+                    (deadline - System.currentTimeMillis())
+                        .coerceAtLeast(1)
+                awaitingUser {
+                    withTimeoutOrNull(remaining) { req.result.await() }
+                }
             } finally {
                 if (_pendingUserScriptApproval.value == req) {
                     _pendingUserScriptApproval.value = null
@@ -762,12 +1190,15 @@ suspend fun BrowserSession.requestUserScriptApproval(
             }
         }
     }
-    val answered = outcome ?: UserScriptApprovalOutcome.TimedOut(approvalTimeoutMs)
+    val answered = outcome
+        ?: UserScriptApprovalOutcome.TimedOut(approvalTimeoutMs)
     auditLog.log(
         sessionId, "user_script_approval_answered",
         mapOf(
             "name" to draft.name,
-            "approved" to (answered is UserScriptApprovalOutcome.Approved).toString(),
+            "approved" to
+                (answered is UserScriptApprovalOutcome.Approved)
+                    .toString(),
         ),
     )
     return answered
@@ -778,11 +1209,52 @@ fun BrowserSession.resolveUserScriptApproval(
     denialReason: String? = null,
 ) {
     _pendingUserScriptApproval.value?.result?.complete(
-        if (decision != null) UserScriptApprovalOutcome.Approved(decision)
-        else UserScriptApprovalOutcome.Denied(denialReason),
+        if (decision != null) {
+            UserScriptApprovalOutcome.Approved(decision)
+        } else {
+            UserScriptApprovalOutcome.Denied(denialReason)
+        },
     )
 }
 
 internal fun BrowserSession.siteDeniedMessage(host: String): String =
     "The user did not approve browsing $host, so the page was not opened. " +
         "Do not retry this site; ask the user, or continue on an approved site."
+
+suspend fun BrowserSession.requestClickOrSendApproval(
+    ctx: ActionContext,
+    actionLabel: String,
+    detail: String = "",
+): ApprovalOutcome {
+    val fixed = FixedAskClassifier.classify(ctx)
+    if (fixed != null) {
+        return requestFixedApproval(
+            host = ctx.host,
+            kind = fixed,
+            actionLabel = actionLabel,
+            objectDetail = detail,
+        )
+    }
+    val action = FixedAskClassifier.actionFor(ctx)
+    return gateSiteAction(
+        host = ctx.host,
+        action = action,
+        actionLabel = actionLabel,
+        objectDetail = detail,
+        consequence = if (action == SiteAction.SEND) {
+            "The form or message is sent on this site."
+        } else {
+            "The control is clicked on this site."
+        },
+    ).outcome
+}
+
+suspend fun BrowserSession.ensureCurrentSiteAccess(): ApprovalOutcome {
+    val tab = agentTab() ?: return ApprovalOutcome.Approved
+    val host = hostOf(tab.url)
+    if (host.isBlank()) return ApprovalOutcome.Approved
+    return ensureSiteAccess(
+        host,
+        objectDetail = "Page: ${tab.title.ifBlank { host }}",
+    )
+}

@@ -308,26 +308,9 @@ class SettingsRepository(context: Context) {
         plain.edit().putInt("max_text_file_bytes", clamped).apply()
     }
 
-    private val _approvedBrowserHosts = MutableStateFlow(loadApprovedBrowserHosts())
-    val approvedBrowserHosts: StateFlow<Set<String>> = _approvedBrowserHosts.asStateFlow()
-
-    private fun loadApprovedBrowserHosts(): Set<String> =
-        (plain.getStringSet("approved_browser_hosts", null) ?: emptySet())
-            .map { normalizeBrowserHost(it) }
-            .filter { it.isNotBlank() }
-            .toSet()
-
-    fun setBrowserHostApproved(host: String, approved: Boolean) {
-        val norm = normalizeBrowserHost(host)
-        if (norm.isBlank()) return
-        val updated = _approvedBrowserHosts.value.toMutableSet()
-        if (approved) updated.add(norm) else updated.remove(norm)
-        _approvedBrowserHosts.value = updated
-        plain.edit().putStringSet("approved_browser_hosts", updated).apply()
+    init {
+        plain.edit().remove("approved_browser_hosts").apply()
     }
-
-    fun isBrowserHostApproved(host: String): Boolean =
-        normalizeBrowserHost(host).let { it.isNotBlank() && it in _approvedBrowserHosts.value }
 
     private val _contextWindowTokens = MutableStateFlow(
         ContextLimits.snapToStop(plain.getInt("context_window_tokens", ContextLimits.DEFAULT_GLOBAL)),

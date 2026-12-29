@@ -51,7 +51,6 @@ internal suspend fun WebTools.executeDrag(
     session: BrowserSessionGateway,
     from: String,
     to: String,
-    checker: ActionCheckerDeps? = null,
 ): String {
     val start = when (val p = CellGrid.parse(from)) {
         is CellGrid.Parsed.Error -> return webError("Drag start: ${p.cause}")
@@ -75,15 +74,18 @@ internal suspend fun WebTools.executeDrag(
     if (dragItems.isNotEmpty()) {
         fillGate(session, dragItems)?.let { return it }
     }
+    val startContext = tapActionContext(session, "click", target)
+    val endContext = tapActionContext(session, "click", destination)
+    val endFixed = com.example.byokchat.browser.FixedAskClassifier
+        .classify(endContext) != null ||
+        com.example.byokchat.browser.FixedAskClassifier
+            .siteActionFor(endContext) ==
+            com.example.byokchat.browser.SiteAction.SEND
+    val checkpointContext = if (endFixed) endContext else startContext
+    val checkpointTarget = if (endFixed) destination else target
     approvalCheckpoint(
-        session, tapActionContext(session, "click", target),
-        target.label.ifBlank { "Drag from $from to $to" },
-        checker = checker, grayAsks = false,
-    )?.let { return it }
-    approvalCheckpoint(
-        session, tapActionContext(session, "click", destination),
-        destination.label.ifBlank { "Drag from $from to $to" },
-        checker = checker, grayAsks = false,
+        session, checkpointContext,
+        checkpointTarget.label.ifBlank { "Drag from $from to $to" },
     )?.let { return it }
     return renderSnapshotForModel(session.dragPoint(start.centreX, start.centreY, end.centreX, end.centreY, "from ${from.uppercase().replace(" ", "")} to ${to.uppercase().replace(" ", "")}"))
 }
@@ -92,7 +94,6 @@ internal suspend fun WebTools.executeSwipe(
     session: BrowserSessionGateway,
     from: String,
     direction: String,
-    checker: ActionCheckerDeps? = null,
 ): String {
     val dir = direction.lowercase()
     if (dir !in setOf("up", "down", "left", "right")) {
@@ -115,7 +116,7 @@ internal suspend fun WebTools.executeSwipe(
     approvalCheckpoint(
         session, tapActionContext(session, "click", target),
         target.label.ifBlank { "Swipe $dir from $from" },
-        checker = checker, grayAsks = false,
+
     )?.let { return it }
     return renderSnapshotForModel(session.swipePoint(start.centreX, start.centreY, dir, from.uppercase().replace(" ", "")))
 }

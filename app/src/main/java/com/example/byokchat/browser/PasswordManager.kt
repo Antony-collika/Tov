@@ -105,6 +105,8 @@ class PasswordBoxController(
     private val _boxes = MutableStateFlow<Map<String, PasswordBox>>(emptyMap())
     val boxesFlow: StateFlow<Map<String, PasswordBox>> = _boxes.asStateFlow()
 
+    var onLoginSuccess: ((String, String, Boolean) -> Unit)? = null
+
     @Synchronized
     fun box(tabId: String): PasswordBox? = boxes[tabId]
 
@@ -133,6 +135,7 @@ class PasswordBoxController(
                 !state.hasPasswordForm -> {
                     awaitingCandidates.remove(state.tabId)
                     offerSave(awaiting)
+                    notifyLoginSuccess(awaiting)
                     return
                 }
                 state.documentId != awaiting.documentId || state.hasError -> {
@@ -158,9 +161,6 @@ class PasswordBoxController(
 
     @Synchronized
     fun onCandidate(candidate: PasswordCandidate) {
-        if (!settings().offerToSavePasswords) return
-        if (isNeverSave(candidate.host, candidate.incognito)) return
-        if (isHarnessFill(candidate)) return
         awaitingCandidates[candidate.tabId] = candidate
     }
 
@@ -175,6 +175,7 @@ class PasswordBoxController(
         if (originHost != awaiting.host) {
             awaitingCandidates.remove(tabId)
             offerSave(awaiting)
+            notifyLoginSuccess(awaiting)
         }
     }
 
@@ -341,7 +342,6 @@ class PasswordBoxController(
     @Synchronized
     fun settingsChanged(updated: BrowserSettings) {
         if (!updated.offerToSavePasswords) {
-            awaitingCandidates.clear()
             saveCandidates.clear()
             boxes.entries.removeAll { it.value.kind == PasswordBoxKind.SAVE }
         }
@@ -423,6 +423,15 @@ class PasswordBoxController(
             field.order < password.order &&
             (field.formKey.isBlank() || password.formKey.isBlank() ||
                 field.formKey == password.formKey)
+    }
+
+    private fun notifyLoginSuccess(candidate: PasswordCandidate) {
+        if (candidate.formKind != "login") {
+            return
+        }
+        onLoginSuccess?.invoke(
+            candidate.tabId, candidate.host, candidate.incognito,
+        )
     }
 
     private fun offerSave(candidate: PasswordCandidate) {

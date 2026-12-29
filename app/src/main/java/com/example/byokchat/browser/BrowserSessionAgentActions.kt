@@ -57,10 +57,14 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
     if (scheme != "about" && host.isBlank()) {
         return errorSnapshot("That web address does not look valid: $raw")
     }
-    if (agentDriven && host.isNotBlank() && !isHostApproved(host)) {
-        when (requestSiteApproval(host)) {
-            SiteApproval.Denied -> return errorSnapshot(siteDeniedMessage(host))
-            else -> Unit
+    if (agentDriven && host.isNotBlank()) {
+        val access = ensureSiteAccess(
+            host, objectDetail = "Page: $full",
+        )
+        if (!access.isApproved) {
+            return errorSnapshot(
+                access.resultText() ?: siteDeniedMessage(host),
+            )
         }
         awaitAgentDriving()?.let { return errorSnapshot(it) }
     }
@@ -118,9 +122,13 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
     tab.url = result.url.ifBlank { full }
     tab.title = result.title
     val finalHost = hostOf(tab.url)
-    if (agentDriven && finalHost.isNotBlank() && finalHost != host && !isHostApproved(finalHost)) {
-        when (requestSiteApproval(finalHost)) {
-            SiteApproval.Denied -> {
+    if (agentDriven && finalHost.isNotBlank() && finalHost != host) {
+        val access = ensureSiteAccess(
+            finalHost,
+            objectDetail = "Redirect from $host to $finalHost.",
+        )
+        if (!access.isApproved) {
+            run {
                 if (awaitAgentDriving() == null) {
                     runCatching {
                         if (previousUrl.isNotBlank()) driver.loadUrl(previousUrl) else driver.loadBlank()
@@ -128,7 +136,6 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
                 }
                 return errorSnapshot(siteDeniedMessage(finalHost))
             }
-            else -> Unit
         }
     }
     recordHistory(tab)
@@ -393,6 +400,7 @@ internal suspend fun BrowserSession.driverCanGoForward(driver: BrowserDriver): B
     runCatching { driver.canGoForward() }.getOrDefault(false)
 
 internal suspend fun BrowserSession.afterHistoryMove(tab: TabState, driver: BrowserDriver, action: String, agentDriven: Boolean = true): BrowserSnapshot {
+    val hostBefore = AddressInput.hostOf(tab.url)
     tab.redirects.reset()
     tab.redirects.record(tab.url)
     tab.refMap.reset()
@@ -429,6 +437,36 @@ internal suspend fun BrowserSession.afterHistoryMove(tab: TabState, driver: Brow
         "Could not go $action: browser history did not move. " +
             "Next step: read the page or navigate directly.",
     )
+    if (agentDriven) {
+        val hostAfter = AddressInput.hostOf(tab.url)
+        if (hostAfter.isNotBlank() &&
+            SitePermissionProfiles.bareHost(hostAfter) !=
+            SitePermissionProfiles.bareHost(hostBefore)
+        ) {
+            val access = ensureSiteAccess(
+                hostAfter,
+                "Going $action led to $hostAfter.",
+            )
+            if (!access.isApproved) {
+                runCatching {
+                    if (action == "back") {
+                        driver.goForward()
+                    } else {
+                        driver.goBack()
+                    }
+                }
+                tab.url = runCatching { driver.currentUrl() }
+                    .getOrDefault(tab.url)
+                updateTabsFlow()
+                return errorSnapshot(
+                    "Going $action led to $hostAfter, which " +
+                        "was not approved, so the browser " +
+                        "moved back. " +
+                        (access.resultText() ?: ""),
+                )
+            }
+        }
+    }
     stepCounter++
     _stepIndex.value = stepCounter
     auditLog.log(sessionId, action, emptyMap())

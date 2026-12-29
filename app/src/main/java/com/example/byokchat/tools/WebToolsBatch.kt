@@ -86,7 +86,6 @@ internal fun WebTools.batchSchema(): JsonObject = buildJsonObject {
 internal suspend fun WebTools.executeBatch(
     session: BrowserSessionGateway,
     args: JsonObject,
-    checker: ActionCheckerDeps? = null,
 ): String {
     val raw = args["actions"] as? JsonArray
         ?: return webError("Give 'actions': a list of 1 to $BATCH_MAX_ACTIONS actions to run in order.")
@@ -147,10 +146,10 @@ internal suspend fun WebTools.executeBatch(
                     refusal
                 } else if (!quick && isLast) {
                     session.withFullFinalBatchSnapshot {
-                        runBatchStep(session, step, checker, preApproved)
+                        runBatchStep(session, step, preApproved)
                     }
                 } else {
-                    runBatchStep(session, step, checker, preApproved)
+                    runBatchStep(session, step, preApproved)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -451,7 +450,6 @@ internal suspend fun WebTools.preapproveBatchForm(
 internal suspend fun WebTools.runBatchStep(
     session: BrowserSessionGateway,
     step: JsonObject,
-    checker: ActionCheckerDeps? = null,
     preApproved: List<FormFillApproval> = emptyList(),
 ): String = when (step.str("action")?.trim()?.lowercase()) {
     "navigate" -> executeNavigate(session, step.str("url"))
@@ -466,17 +464,16 @@ internal suspend fun WebTools.runBatchStep(
     )
     "click" -> executeClick(
         session, step.int("ref"), cell = step.str("cell"),
-        checker = checker,
-    )
+            )
     "fill" -> executeFill(session, step.int("ref")!!, step.reqStr("text"), preApproved)
-    "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!, checker, preApproved)
+    "select" -> executeSelect(session, step.int("ref")!!, step.strList("values")!!, preApproved)
     "scroll" -> executeScroll(
         session, step.str("direction"), step.int("amount"), step.int("target_y"),
     )
-    "key" -> executeKey(session, step.reqStr("keys"), checker)
+    "key" -> executeKey(session, step.reqStr("keys"))
     "wait" -> renderSnapshotForModel(session.wait(step.int("seconds")!!))
-    "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"), checker)
-    "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"), checker)
+    "drag" -> executeDrag(session, step.reqStr("from"), step.reqStr("to"))
+    "swipe" -> executeSwipe(session, step.reqStr("from"), step.reqStr("direction"))
     else -> webError("That action cannot run in a batch.")
 }
 

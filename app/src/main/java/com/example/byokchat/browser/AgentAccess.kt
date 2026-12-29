@@ -221,13 +221,6 @@ class FormFillApproval(
             item.signature in approved
 }
 
-object SensitiveActions {
-    val LABELS = listOf(
-        "Pay", "Checkout", "Place order", "Transfer", "Delete",
-        "Subscribe",
-    )
-}
-
 enum class ScriptApprovalState {
     CURRENT, UNAPPROVED, CHANGED, EXPIRED, REVOKED,
 }

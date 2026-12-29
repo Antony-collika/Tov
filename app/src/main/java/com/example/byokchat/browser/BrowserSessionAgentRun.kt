@@ -56,27 +56,6 @@ suspend fun BrowserSession.verificationPageQuiet(): Boolean {
 fun BrowserSession.quickBatchActionEnabled(): Boolean =
     browserSettings().quickBatchActionEnabled
 
-fun BrowserSession.actionCheckerEnabled(): Boolean =
-    browserSettings().actionCheckerEnabled
-
-fun BrowserSession.hasSendGrant(host: String): Boolean {
-    val norm = normalizeBrowserHost(host)
-    return norm.isNotBlank() && HostFamily.matches(
-        norm,
-        store?.sendGrantHosts() ?: emptySet(),
-        store?.sendGrantSubdomainRoots() ?: emptySet(),
-    )
-}
-
-fun BrowserSession.hasFillGrant(host: String): Boolean {
-    val norm = normalizeBrowserHost(host)
-    return norm.isNotBlank() && HostFamily.matches(
-        norm,
-        store?.fillGrantHosts() ?: emptySet(),
-        store?.fillGrantSubdomainRoots() ?: emptySet(),
-    )
-}
-
 fun BrowserSession.fieldFillingRules(): List<FieldFillingRule> =
     store?.fieldFillingRules() ?: emptyList()
 
@@ -129,11 +108,13 @@ suspend fun BrowserSession.settleAfterQuickBatch(): BrowserSnapshot {
             .getOrDefault(tab.url)
         val hostAfter = hostOf(urlAfter)
         val hostBefore = context?.let { hostOf(it.urlBefore) }
-        if (hostAfter.isNotBlank() && hostAfter != hostBefore &&
-            !isHostApproved(hostAfter)
-        ) {
-            when (requestSiteApproval(hostAfter)) {
-                SiteApproval.Denied -> {
+        if (hostAfter.isNotBlank() && hostAfter != hostBefore) {
+            val access = ensureSiteAccess(
+                hostAfter,
+                objectDetail = "The page moved to $hostAfter.",
+            )
+            if (!access.isApproved) {
+                run {
                     if (awaitAgentDriving() == null) {
                         runCatching { driverFor(tab).goBack() }
                     }
@@ -142,7 +123,6 @@ suspend fun BrowserSession.settleAfterQuickBatch(): BrowserSnapshot {
                             "$hostAfter. " + siteDeniedMessage(hostAfter),
                     )
                 }
-                else -> Unit
             }
         }
         awaitAgentDriving()?.let { return errorSnapshot(it) }
@@ -1269,11 +1249,13 @@ internal suspend fun BrowserSession.act(
         val urlNow = runCatching { driverFor(tab).currentUrl() }
             .getOrDefault(tab.url)
         val hostNow = hostOf(urlNow)
-        if (hostNow.isNotBlank() && hostNow != hostBefore &&
-            !isHostApproved(hostNow)
-        ) {
-            when (requestSiteApproval(hostNow)) {
-                SiteApproval.Denied -> {
+        if (hostNow.isNotBlank() && hostNow != hostBefore) {
+            val access = ensureSiteAccess(
+                hostNow,
+                objectDetail = "The page moved to $hostNow.",
+            )
+            if (!access.isApproved) {
+                run {
                     clipboardWatch.stop()
                     if (awaitAgentDriving() == null) {
                         runCatching { driverFor(tab).goBack() }
@@ -1283,7 +1265,6 @@ internal suspend fun BrowserSession.act(
                             "$hostNow. " + siteDeniedMessage(hostNow),
                     )
                 }
-                else -> Unit
             }
         }
         clipboardWatch.stop()
@@ -1316,9 +1297,13 @@ internal suspend fun BrowserSession.act(
     handleUnsettled(tab, settleOutcome)
     val urlAfterAction = runCatching { driverFor(tab).currentUrl() }.getOrDefault(tab.url)
     val hostAfter = hostOf(urlAfterAction)
-    if (hostAfter.isNotBlank() && hostAfter != hostBefore && !isHostApproved(hostAfter)) {
-        when (requestSiteApproval(hostAfter)) {
-            SiteApproval.Denied -> {
+    if (hostAfter.isNotBlank() && hostAfter != hostBefore) {
+        val access = ensureSiteAccess(
+            hostAfter,
+            objectDetail = "The page moved to $hostAfter.",
+        )
+        if (!access.isApproved) {
+            run {
                 if (awaitAgentDriving() == null) {
                     runCatching { driverFor(tab).goBack() }
                 }
@@ -1327,7 +1312,6 @@ internal suspend fun BrowserSession.act(
                         siteDeniedMessage(hostAfter),
                 )
             }
-            else -> Unit
         }
     }
     awaitAgentDriving()?.let {
@@ -1497,19 +1481,20 @@ suspend fun BrowserSession.startTask(taskBrief: String) {
     _loginManualTyping.value = false
     _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
     _pendingScriptApproval.value = null
-    _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
+    _pendingSiteApproval.value?.result?.complete(null)
     _pendingSiteApproval.value = null
     _pendingSensitiveApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
     _pendingSensitiveApproval.value = null
-    _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
-    _pendingDownloadApproval.value = null
+    _pendingOnboarding.value?.result?.complete(null)
+    _pendingOnboarding.value = null
+    _pendingLoginOffer.value?.result?.complete(null)
+    _pendingLoginOffer.value = null
     _pendingUserScriptApproval.value?.result?.complete(UserScriptApprovalOutcome.Cancelled)
     _pendingUserScriptApproval.value = null
     timerJob?.cancel()
     _takeoverExpired.value = false
     stepCounter = 0
     _stepIndex.value = 0
-    onceApprovedHosts.clear()
     _noChangeRepeatCount.value = 0
     tabsMap.values.filter { it.mode == TabMode.AI_COLLAB }.forEach { tab ->
         tab.refMap.reset()
@@ -1556,12 +1541,14 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
     _loginManualTyping.value = false
     _pendingScriptApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
     _pendingScriptApproval.value = null
-    _pendingSiteApproval.value?.result?.complete(SiteApproval.Denied)
+    _pendingSiteApproval.value?.result?.complete(null)
     _pendingSiteApproval.value = null
     _pendingSensitiveApproval.value?.result?.complete(ApprovalOutcome.Cancelled)
     _pendingSensitiveApproval.value = null
-    _pendingDownloadApproval.value?.result?.complete(SiteApproval.Denied)
-    _pendingDownloadApproval.value = null
+    _pendingOnboarding.value?.result?.complete(null)
+    _pendingOnboarding.value = null
+    _pendingLoginOffer.value?.result?.complete(null)
+    _pendingLoginOffer.value = null
     _pendingUserScriptApproval.value?.result?.complete(UserScriptApprovalOutcome.Cancelled)
     _pendingUserScriptApproval.value = null
     timerJob?.cancel()
@@ -1575,7 +1562,6 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
     _taskBrief.value = null
     stepCounter = 0
     _stepIndex.value = 0
-    onceApprovedHosts.clear()
     drivers.values.forEach {
         runCatching { it.releaseVirtualScreen() }
     }

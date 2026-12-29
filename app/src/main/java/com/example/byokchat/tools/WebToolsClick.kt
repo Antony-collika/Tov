@@ -17,7 +17,6 @@ internal suspend fun WebTools.executeClick(
     y: Int? = null,
     cell: String? = null,
     cellEcho: String? = null,
-    checker: ActionCheckerDeps? = null,
 ): String {
     if (cell != null) {
         if (ref != null) return webError("Give either ref or a cell, not both. Use ref when the element is in the snapshot; use a cell for something you can see.")
@@ -30,7 +29,7 @@ internal suspend fun WebTools.executeClick(
                     (parsed.centreX + dx).coerceIn(0, 1000),
                     (parsed.centreY + dy).coerceIn(0, 1000),
                     cellEcho = "cell ${cell.uppercase().replace(" ", "")}",
-                    checker = checker)
+                     )
             }
         }
     }
@@ -78,8 +77,12 @@ internal suspend fun WebTools.executeClick(
                 )?.let { return it }
             }
         }
-        sensitiveCheckpoint(session, ref, checker = checker)
-            ?.let { return it }
+        sensitiveCheckpoint(
+            session, ref,
+            skipOrdinaryClick = entry?.let {
+                it.element.type.lowercase() in VALUE_CLICK_TYPES
+            } == true,
+        )?.let { return it }
         return renderSnapshotForModel(session.click(ref))
     }
     if (x == null || y == null) {
@@ -115,7 +118,8 @@ internal suspend fun WebTools.executeClick(
     approvalCheckpoint(
         session, tapActionContext(session, "click", target),
         target.label.ifBlank { cellEcho ?: "Tap on the page" },
-        checker = checker,
+        skipOrdinaryClick =
+            target.type.lowercase() in VALUE_CLICK_TYPES,
     )?.let { return it }
     val echo = listOfNotNull(
         cellEcho,
@@ -128,7 +132,6 @@ internal suspend fun WebTools.executeSelect(
     session: BrowserSessionGateway,
     ref: Int,
     values: List<String>,
-    checker: ActionCheckerDeps? = null,
     preApproved: List<FormFillApproval> = emptyList(),
 ): String {
     val fresh = session.freshRef(ref)
@@ -157,7 +160,7 @@ internal suspend fun WebTools.executeSelect(
             values.joinToString(", "),
         ),
         action = "select",
-        checker = checker,
+        skipOrdinaryClick = true,
     )?.let { return it }
     return renderSnapshotForModel(session.select(ref, values))
 }
@@ -165,7 +168,6 @@ internal suspend fun WebTools.executeSelect(
 internal suspend fun WebTools.executeKey(
     session: BrowserSessionGateway,
     keys: String,
-    checker: ActionCheckerDeps? = null,
 ): String {
     val focused = runCatching { session.focusedField() }.getOrNull()
     if (focused?.isLocked == true && !KeyGate.isEscape(keys)) {
@@ -190,8 +192,7 @@ internal suspend fun WebTools.executeKey(
                     type = focusedType, pagePath = path,
                 ),
                 identity.displayLabel,
-                checker = checker,
-            )?.let { return it }
+                            )?.let { return it }
         } else {
             fillGate(
                 session,
@@ -224,8 +225,7 @@ internal suspend fun WebTools.executeKey(
             inForm = refs.any { it.element.formKey.isNotBlank() },
         )
         approvalCheckpoint(
-            session, ctx, actionLabel, checker = checker,
-        )?.let { return it }
+            session, ctx, actionLabel,         )?.let { return it }
     }
     return renderSnapshotForModel(session.key(keys))
 }

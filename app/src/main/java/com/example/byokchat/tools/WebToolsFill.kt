@@ -1,9 +1,7 @@
 package com.example.byokchat.tools
 
-import com.example.byokchat.browser.FieldFillingRules
 import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
-import com.example.byokchat.browser.FillGateDecision
 import com.example.byokchat.browser.FormFillApproval
 import java.net.URI
 
@@ -34,36 +32,17 @@ internal suspend fun WebTools.fillGate(
 ): String? {
     if (items.isEmpty()) return null
     val host = hostOf(session)
-    val rules = session.fieldFillingRules()
-    val granted = session.hasFillGrant(host)
-    val results = items.map {
-        FieldFillingRules.decide(it.identity, rules, granted)
-    }
-    items.zip(results).firstOrNull {
-        it.second.decision == FillGateDecision.LOCKED
-    }?.let { (item, _) ->
+    val locked = items.firstOrNull { it.identity.isLocked }
+    if (locked != null) {
         return webError(
             "That field is locked " +
-                "(${lockedLabel(item.identity.lockedKind ?: "password")}). " +
+                "(${lockedLabel(locked.identity.lockedKind ?: "password")}). " +
                 "Password, one-time-code, payment and identity fields " +
                 "cannot be filled.",
         )
     }
-    results.firstOrNull { it.decision == FillGateDecision.NEVER }
-        ?.let {
-            return ApprovalText.systemDenied(
-                "Your field filling rule says never fill " +
-                    "\"${it.rule?.label ?: "this field"}\".",
-            )
-        }
-    if (preApproved.any { approval ->
-            items.all { approval.covers(host, it) }
-        }
-    ) {
-        return null
-    }
-    if (results.all { it.decision == FillGateDecision.ALLOW }) {
-        return null
+    val formPreApproved = preApproved.any { approval ->
+        items.all { approval.covers(host, it) }
     }
     val actionLabel = if (formApproval || items.size > 1) {
         "Fill this form on ${host.ifBlank { "this site" }}"
@@ -82,6 +61,7 @@ internal suspend fun WebTools.fillGate(
     return session.requestFillApproval(
         host, actionLabel, detail, items,
         formApproval = formApproval || items.size > 1,
+        formPreApproved = formPreApproved,
     ).resultText()
 }
 

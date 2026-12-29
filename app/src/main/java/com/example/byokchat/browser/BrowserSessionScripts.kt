@@ -21,7 +21,12 @@ internal fun BrowserSession.earlyAutoRunRegistrations(
                 ScriptApproval.state(it, System.currentTimeMillis()) ==
                 ScriptApprovalState.CURRENT &&
                 it.autoRunTiming == AutoRunTiming.EARLY &&
-                AutoRunScripts.blocker(it) == null
+                AutoRunScripts.blocker(it) == null &&
+                (it.allSites || it.sites.any { site ->
+                    siteProfileFor(site)
+                        ?.level(SiteAction.SCRIPTS) !=
+                        PermissionLevel.BLOCK
+                })
         }
     if (scripts.isEmpty()) return emptyList()
     val scopeLevel = browserSettings().scriptScope
@@ -176,8 +181,20 @@ internal fun BrowserSession.fireAutoRunScripts(
     if (decisions.isEmpty()) return
     val host = AddressInput.hostOf(url)
     val driver = drivers[tab.id] ?: return
+    val scriptsBlocked = siteProfileFor(host)
+        ?.level(SiteAction.SCRIPTS) == PermissionLevel.BLOCK
     for (decision in decisions) {
         val script = decision.script
+        if (scriptsBlocked && decision.run) {
+            val key = "${script.id}|$host|scripts-blocked"
+            if (tab.autoRunSkipLogged.add(key)) {
+                auditAutoRun(
+                    "auto_run.skipped", script, host, trigger,
+                    mapOf("reason" to "scripts-blocked"),
+                )
+            }
+            continue
+        }
         if (!decision.run) {
             val reason = decision.skipReason ?: continue
             val key = "${script.id}|$host|$reason"

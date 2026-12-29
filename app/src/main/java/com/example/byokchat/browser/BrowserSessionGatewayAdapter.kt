@@ -52,11 +52,12 @@ class BrowserSessionGatewayAdapter(
     override suspend fun stopLoading(): Snapshot =
         toSnapshot(session.stopLoading())
 
-    override suspend fun requestSensitiveApproval(
+    override suspend fun requestClickOrSendApproval(
+        ctx: ActionContext,
         actionLabel: String,
         detail: String,
     ): ApprovalOutcome =
-        session.requestSensitiveApproval(actionLabel, detail)
+        session.requestClickOrSendApproval(ctx, actionLabel, detail)
 
     override suspend fun requestFillApproval(
         host: String,
@@ -64,30 +65,26 @@ class BrowserSessionGatewayAdapter(
         detail: String,
         items: List<FillApprovalItem>,
         formApproval: Boolean,
-    ): ApprovalOutcome =
-        session.requestFillApproval(host, actionLabel, detail, items, formApproval)
+        formPreApproved: Boolean,
+    ): ApprovalOutcome = session.requestFillApproval(
+        host, actionLabel, detail, items, formApproval,
+        formPreApproved,
+    )
 
     override fun fieldFillingRules(): List<FieldFillingRule> =
         session.fieldFillingRules()
 
-    override fun hasFillGrant(host: String): Boolean =
-        session.hasFillGrant(host)
-
     override suspend fun focusedField(): FieldIdentity? =
         session.focusedField()
 
-    override suspend fun requestSendApproval(
+    override suspend fun ensureCurrentSiteAccess(): ApprovalOutcome =
+        session.ensureCurrentSiteAccess()
+
+    override suspend fun requestSavedScriptGate(
         host: String,
-        actionLabel: String,
-        detail: String,
+        scriptName: String,
     ): ApprovalOutcome =
-        session.requestSendApproval(host, actionLabel, detail)
-
-    override fun hasSendGrant(host: String): Boolean =
-        session.hasSendGrant(host)
-
-    override fun actionCheckerEnabled(): Boolean =
-        session.actionCheckerEnabled()
+        session.requestSavedScriptGate(host, scriptName)
 
     override suspend fun readPage(): Snapshot =
         toSnapshot(session.readPage())
@@ -297,7 +294,11 @@ class BrowserSessionGatewayAdapter(
         verdictClean: Boolean,
         reason: String?,
         code: String,
-    ): ApprovalOutcome = session.requestScriptApproval(explanation, verdictClean, reason, code)
+        host: String,
+        scriptName: String,
+    ): ApprovalOutcome = session.requestScriptApproval(
+        explanation, verdictClean, reason, code, host, scriptName,
+    )
 
     override suspend fun requestUserScriptApproval(
         draft: UserScriptDraft,

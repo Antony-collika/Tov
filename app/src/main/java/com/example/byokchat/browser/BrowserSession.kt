@@ -29,7 +29,6 @@ import okhttp3.OkHttpClient
 class BrowserSession(
     internal val vault: BrowserVault,
     internal val auditLog: BrowserAuditLog,
-    internal val hostPolicy: BrowserHostPolicy,
     internal val driverFactory: () -> BrowserDriver,
     val store: BrowserStore? = null,
     private val userScriptStore: UserScriptStore? = null,
@@ -53,7 +52,6 @@ class BrowserSession(
     ) : this(
         vault = vault,
         auditLog = auditLog,
-        hostPolicy = SettingsBrowserHostPolicy(settings),
         driverFactory = { WebViewDriver(context.applicationContext) },
         store = BrowserStore(context.applicationContext),
         profileDriverFactory = { profile -> WebViewDriver(context.applicationContext, profile) },
@@ -155,6 +153,18 @@ class BrowserSession(
 
     val pendingSensitiveApproval: StateFlow<SensitiveApprovalRequest?> = _pendingSensitiveApproval.asStateFlow()
 
+    internal val _pendingOnboarding =
+        MutableStateFlow<AgentWebOnboardingRequest?>(null)
+
+    val pendingOnboarding: StateFlow<AgentWebOnboardingRequest?> =
+        _pendingOnboarding.asStateFlow()
+
+    internal val _pendingLoginOffer =
+        MutableStateFlow<LoginPermissionOfferRequest?>(null)
+
+    val pendingLoginOffer: StateFlow<LoginPermissionOfferRequest?> =
+        _pendingLoginOffer.asStateFlow()
+
     @Volatile internal var pendingUploadTabId: String? = null
 
     @Volatile internal var pendingUploadSelector: String? = null
@@ -216,11 +226,6 @@ class BrowserSession(
     internal val _jsDialogAsk = MutableStateFlow<JsDialogAsk?>(null)
 
     val jsDialogAsk: StateFlow<JsDialogAsk?> = _jsDialogAsk.asStateFlow()
-
-    internal val _pendingDownloadApproval = MutableStateFlow<DownloadApprovalRequest?>(null)
-
-    val pendingDownloadApproval: StateFlow<DownloadApprovalRequest?> =
-        _pendingDownloadApproval.asStateFlow()
 
     internal val _downloadFolderAsk = MutableStateFlow<DownloadFolderAsk?>(null)
 
@@ -430,13 +435,23 @@ class BrowserSession(
 
     internal val timerLock = Any()
 
-    internal val onceApprovedHosts = mutableSetOf<String>()
+    internal val turnGrants = TurnGrantStore()
+
+    internal val loginOfferKeys = mutableSetOf<String>()
+
+    internal var inMemorySiteProfiles: List<SitePermissionProfile> =
+        emptyList()
+
+    internal var agentWebOnboardingShown: Boolean = false
 
     internal var loginGate: CompletableDeferred<LoginResolution>? = null
 
     internal val loginResolvedKeys: MutableSet<String> = mutableSetOf()
 
     init {
+        passwordController.onLoginSuccess = { tabId, host, incognito ->
+            onLoginSuccess(tabId, host, incognito)
+        }
         runCatching {
             appContext?.filesDir?.let {
                 File(it, "popup_redirect_log").deleteRecursively()
@@ -510,14 +525,14 @@ class BrowserSession(
                     listOf(login, script, site, sensitive, js)
                 },
                 combine(
-                    _downloadFolderAsk, _pendingDownloadApproval, _pendingUserScriptApproval,
+                    _downloadFolderAsk, _pendingOnboarding, _pendingUserScriptApproval,
                 ) { a, b, c -> Triple(a, b, c) },
                 combine(
                     _permissionAsk, _geolocationAsk, _fileChooserAsk, _externalLink,
                 ) { a, b, c, d -> listOf(a, b, c, d) },
             ) { parts, downloadPair, promptParts ->
                 val downloadAsk = downloadPair.first
-                val downloadApproval = downloadPair.second
+                val onboarding = downloadPair.second
                 val userScriptApproval = downloadPair.third
                 val login = (parts[0] as Map<*, *>).values
                     .filterIsInstance<PasswordBox>()
@@ -536,9 +551,9 @@ class BrowserSession(
                             "\"${downloadAsk.fileName}\".",
                         currentConversationId,
                     )
-                    downloadApproval != null -> BrowserWaiting(
-                        "The web agent is waiting for your approval to download " +
-                            "\"${downloadApproval.fileName}\" from ${downloadApproval.host}.",
+                    onboarding != null -> BrowserWaiting(
+                        "The web agent is waiting for you to choose " +
+                            "how it may use websites.",
                         currentConversationId,
                     )
                     login != null -> BrowserWaiting(
