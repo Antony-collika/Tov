@@ -472,11 +472,11 @@ fun SiteModeChoiceDialog(
                     SitePermissionModifyTable(
                         levels = levels,
                         onChange = { changed ->
-                            state.customLevels = changed
+                            customLevels = changed
                             state.selectedMode =
                                 SiteModeTable.modeFor(changed)
                             if (state.selectedMode != SiteMode.CUSTOM) {
-                                state.customLevels = null
+                                customLevels = null
                             }
                         },
                     )
@@ -489,7 +489,7 @@ fun SiteModeChoiceDialog(
                         customLevels = state.customLevels,
                         onSelect = { mode ->
                             state.selectedMode = mode
-                            state.customLevels = null
+                            customLevels = null
                         },
                     )
                     TextButton(onClick = { state.modifying = true }) {
@@ -508,13 +508,14 @@ fun SiteModeChoiceDialog(
                     onConfirm(
                         SiteModeChoice(
                             mode = state.selectedMode,
-                            state.customLevels =
+                            customLevels =
                                 if (state.selectedMode == SiteMode.CUSTOM) {
                                     levels
                                 } else {
                                     null
                                 },
-                            state.includeSubdomains = state.includeSubdomains,
+                            includeSubdomains =
+                                state.includeSubdomains,
                         ),
                     )
                 },

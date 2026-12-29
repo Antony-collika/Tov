@@ -157,7 +157,7 @@ class WebToolsTest {
             val fixed = com.example.byokchat.browser
                 .FixedAskClassifier.classify(ctx)
             val action = com.example.byokchat.browser
-                .FixedAskClassifier.siteActionFor(ctx)
+                .FixedAskClassifier.actionFor(ctx)
             return when {
                 fixed != null -> {
                     sensitiveCalls += actionLabel
@@ -353,6 +353,7 @@ class WebToolsTest {
             draft: com.example.byokchat.browser.UserScriptDraft,
             explanation: String,
             verdictClean: Boolean,
+            reason: String?,
         ): com.example.byokchat.browser.UserScriptApprovalOutcome {
             userScriptCalls += draft
             return userScriptDecision

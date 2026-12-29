@@ -1157,6 +1157,7 @@ suspend fun BrowserSession.requestUserScriptApproval(
     draft: UserScriptDraft,
     explanation: String = "",
     verdictClean: Boolean = true,
+    reason: String? = null,
 ): UserScriptApprovalOutcome {
     ensureAgentWebOnboarding()
     val generation = taskGeneration
@@ -1170,6 +1171,7 @@ suspend fun BrowserSession.requestUserScriptApproval(
                 draft,
                 explanation = explanation,
                 verdictClean = verdictClean,
+                reason = reason,
             )
             _pendingUserScriptApproval.value = req
             auditLog.log(
@@ -1257,4 +1259,30 @@ suspend fun BrowserSession.ensureCurrentSiteAccess(): ApprovalOutcome {
         host,
         objectDetail = "Page: ${tab.title.ifBlank { host }}",
     )
+}
+
+fun BrowserSession.adBlockAllowlist(): Set<String> =
+    adBlockAllowlistCache ?: (store?.adBlockAllowlist() ?: emptySet())
+        .also { adBlockAllowlistCache = it }
+
+fun BrowserSession.isAdBlockAllowlisted(host: String): Boolean =
+    AdBlock.isAllowlisted(host, adBlockAllowlist())
+
+fun BrowserSession.setAdBlockAllowlisted(
+    host: String,
+    allowlisted: Boolean,
+) {
+    store?.setAdBlockAllowlisted(host, allowlisted)
+    adBlockAllowlistCache = store?.adBlockAllowlist() ?: emptySet()
+    drivers.values.filterIsInstance<WebViewDriver>().forEach {
+        it.applyAdBlock()
+        it.applyYouTubeAdBlock()
+    }
+    refreshAutoRunScripts(stopCurrentRuns = true)
+}
+
+fun BrowserSession.blockedCountOnActivePage(): Int {
+    val tab = viewedTab() ?: return 0
+    return (drivers[tab.id] as? WebViewDriver)
+        ?.blockedCountOnPage() ?: 0
 }

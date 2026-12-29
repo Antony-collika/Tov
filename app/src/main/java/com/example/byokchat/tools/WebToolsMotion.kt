@@ -79,7 +79,7 @@ internal suspend fun WebTools.executeDrag(
     val endFixed = com.example.byokchat.browser.FixedAskClassifier
         .classify(endContext) != null ||
         com.example.byokchat.browser.FixedAskClassifier
-            .siteActionFor(endContext) ==
+            .actionFor(endContext) ==
             com.example.byokchat.browser.SiteAction.SEND
     val checkpointContext = if (endFixed) endContext else startContext
     val checkpointTarget = if (endFixed) destination else target

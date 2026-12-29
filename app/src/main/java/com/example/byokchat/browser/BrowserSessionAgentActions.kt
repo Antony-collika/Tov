@@ -440,8 +440,8 @@ internal suspend fun BrowserSession.afterHistoryMove(tab: TabState, driver: Brow
     if (agentDriven) {
         val hostAfter = AddressInput.hostOf(tab.url)
         if (hostAfter.isNotBlank() &&
-            SitePermissionProfiles.bareHost(hostAfter) !=
-            SitePermissionProfiles.bareHost(hostBefore)
+            HostFamily.bare(hostAfter) !=
+            HostFamily.bare(hostBefore)
         ) {
             val access = ensureSiteAccess(
                 hostAfter,

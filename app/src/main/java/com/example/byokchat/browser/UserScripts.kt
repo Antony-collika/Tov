@@ -75,6 +75,7 @@ data class UserScriptApprovalRequest(
     val result: CompletableDeferred<UserScriptApprovalOutcome> = CompletableDeferred(),
     val explanation: String = "",
     val verdictClean: Boolean = true,
+    val reason: String? = null,
 )
 
 interface UserScriptStore {

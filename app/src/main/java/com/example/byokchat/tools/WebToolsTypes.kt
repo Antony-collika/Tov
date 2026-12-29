@@ -239,6 +239,7 @@ interface BrowserSessionGateway {
         draft: UserScriptDraft,
         explanation: String = "",
         verdictClean: Boolean = true,
+        reason: String? = null,
     ): UserScriptApprovalOutcome =
         UserScriptApprovalOutcome.Denied("Approval is not available in this browser session.")
 }

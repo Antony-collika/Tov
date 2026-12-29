@@ -392,6 +392,7 @@ class PrivacySecurityChunk3Test {
             draft: UserScriptDraft,
             explanation: String,
             verdictClean: Boolean,
+            reason: String?,
         ): UserScriptApprovalOutcome {
             userScriptCalls += draft
             return userScriptDecision

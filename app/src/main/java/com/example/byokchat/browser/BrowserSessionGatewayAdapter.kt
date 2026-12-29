@@ -304,6 +304,9 @@ class BrowserSessionGatewayAdapter(
         draft: UserScriptDraft,
         explanation: String,
         verdictClean: Boolean,
+        reason: String?,
     ): UserScriptApprovalOutcome =
-        session.requestUserScriptApproval(draft, explanation, verdictClean)
+        session.requestUserScriptApproval(
+            draft, explanation, verdictClean, reason,
+        )
 }

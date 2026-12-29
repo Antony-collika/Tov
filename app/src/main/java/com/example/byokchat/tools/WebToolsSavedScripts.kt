@@ -75,6 +75,7 @@ internal suspend fun WebTools.executeCreateScript(
     val decision = when (
         val outcome = session.requestUserScriptApproval(
             draft, verdict.explanation, verdict.clean,
+            verdict.reason,
         )
     ) {
         is UserScriptApprovalOutcome.Approved -> outcome.decision
