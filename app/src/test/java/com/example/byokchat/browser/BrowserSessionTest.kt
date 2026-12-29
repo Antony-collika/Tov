@@ -940,6 +940,7 @@ class BrowserSessionTest {
     @Test
     fun `script approval resolves through the ui answer`() = runBlocking {
         val session = newSession()
+        session.markAgentWebOnboardingDone()
         var result: com.example.byokchat.tools.ApprovalOutcome? = null
         val job = launch {
             result = session.requestScriptApproval("It will read the quote table.", true, null, "document.title")
@@ -1563,6 +1564,7 @@ class BrowserSessionTest {
     @Test
     fun `concurrent script approvals queue with their own content`() = runBlocking {
         val session = newSession()
+        session.markAgentWebOnboardingDone()
         var first: com.example.byokchat.tools.ApprovalOutcome? = null
         var second: com.example.byokchat.tools.ApprovalOutcome? = null
         val job1 = launch {

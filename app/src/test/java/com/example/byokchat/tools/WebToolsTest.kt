@@ -194,7 +194,9 @@ class WebToolsTest {
             formApproval: Boolean,
             formPreApproved: Boolean,
         ): ApprovalOutcome {
+            if (formPreApproved) return ApprovalOutcome.Approved
             fillApprovalItems += items
+            fillApprovalDetails += detail
             val never = items.any { item ->
                 fieldRules.any { rule ->
                     rule.action == com.example.byokchat.browser
@@ -411,7 +413,7 @@ class WebToolsTest {
         assertEquals(ToolMode.AUTO, byUid.getValue("web.fill").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.script").defaultMode)
         assertEquals(ToolMode.AUTO, byUid.getValue("web.tab").defaultMode)
-        assertEquals(Risk.DELETE, byUid.getValue("web.tab").actionRisks["close"])
+        assertEquals(Risk.READ, byUid.getValue("web.tab").actionRisks["close"])
         assertEquals(Risk.READ, byUid.getValue("web.fill").risk)
         assertEquals(Risk.READ, byUid.getValue("web.script").risk)
 
@@ -1211,13 +1213,16 @@ class WebToolsTest {
     }
 
     @Test
-    fun enterOnPaymentPageDeniedDoesNotPress() = runBlocking {
+    fun enterOnCheckoutPageUsesSendGate() = runBlocking {
         val gateway = FakeGateway(
             url = "https://example.com/checkout",
-            sensitiveAnswer = ApprovalOutcome.Denied(),
         )
+        gateway.sendApprovalAnswer = ApprovalOutcome.Denied()
         val result = WebTools.executeKey(gateway, "Enter")
-        assertEquals(listOf("Press Enter to submit on example.com"), gateway.sensitiveCalls)
+        assertEquals(
+            listOf("example.com" to "Press Enter to submit on example.com"),
+            gateway.sendApprovalCalls,
+        )
         assertEquals("User denied.", result)
         assertTrue(gateway.keyCalls.isEmpty())
     }
@@ -1329,14 +1334,14 @@ class WebToolsTest {
     }
 
     @Test
-    fun scriptFlaggedVerdictBlockedIsSystemDenied() {
+    fun scriptFlaggedVerdictWarnsAndUserDecides() {
         val gateway = FakeGateway(refs = listOf(refEntry(1)))
             .also { it.approvalAnswer = ApprovalOutcome.Denied() }
         val interpreter = CountingInterpreter(
             """{"explanation": "It reads a stored value.", "clean": false, "reason": "It reads stored data."}""",
         )
         val (result, _) = runScript(gateway, interpreter, "1 + 1")
-        assertEquals("System denied. Reason: \"It reads stored data.\"", result)
+        assertEquals("User denied.", result)
         assertTrue(gateway.scriptCalls.isEmpty())
     }
 

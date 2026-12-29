@@ -439,6 +439,8 @@ class BrowserSession(
 
     internal val loginOfferKeys = mutableSetOf<String>()
 
+    internal var inMemoryFieldRules: List<FieldFillingRule> =
+        emptyList()
     internal var inMemorySiteProfiles: List<SitePermissionProfile> =
         emptyList()
 

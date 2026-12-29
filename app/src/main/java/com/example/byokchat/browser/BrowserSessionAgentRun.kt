@@ -57,14 +57,24 @@ fun BrowserSession.quickBatchActionEnabled(): Boolean =
     browserSettings().quickBatchActionEnabled
 
 fun BrowserSession.fieldFillingRules(): List<FieldFillingRule> =
-    store?.fieldFillingRules() ?: emptyList()
+    store?.fieldFillingRules() ?: inMemoryFieldRules
 
 fun BrowserSession.saveFieldFillingRule(rule: FieldFillingRule) {
-    store?.saveFieldFillingRule(rule)
+    if (store != null) {
+        store.saveFieldFillingRule(rule)
+    } else {
+        inMemoryFieldRules =
+            inMemoryFieldRules.filterNot { it.id == rule.id } + rule
+    }
 }
 
 fun BrowserSession.deleteFieldFillingRule(id: String) {
-    store?.deleteFieldFillingRule(id)
+    if (store != null) {
+        store.deleteFieldFillingRule(id)
+    } else {
+        inMemoryFieldRules =
+            inMemoryFieldRules.filterNot { it.id == id }
+    }
 }
 
 suspend fun BrowserSession.focusedField(): FieldIdentity? {
