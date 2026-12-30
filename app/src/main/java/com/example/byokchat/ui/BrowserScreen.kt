@@ -323,9 +323,22 @@ fun BrowserScreen(
     }
     val agentWaitingPasswordBox = passwordBoxes.values
         .firstOrNull { it.agentWaiting }
-    val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
-        pendingSensitive != null || pendingUserScript != null ||
-        agentWaitingPasswordBox != null
+    val agentWaitingLabel = when {
+        pendingSite != null ->
+            "your approval to use ${pendingSite?.host}"
+        pendingSensitive != null ->
+            "your approval: ${pendingSensitive?.actionLabel}"
+        pendingScript != null ->
+            "your approval to run a script"
+        pendingUserScript != null ->
+            "your approval to save a script"
+        agentWaitingPasswordBox != null && loginManualTyping ->
+            "you to sign in manually"
+        agentWaitingPasswordBox != null ->
+            "you to handle sign-in on " +
+                agentWaitingPasswordBox.host
+        else -> null
+    }
 
     val browserSettingsState = remember { mutableStateOf(session.browserSettings()) }
     var browserSettings by browserSettingsState
@@ -941,7 +954,7 @@ fun BrowserScreen(
                 currentUrl = currentUrl,
                 currentTitle = currentTitle,
                 activeMode = activeMode,
-                anyApprovalWaiting = anyApprovalWaiting,
+                agentWaitingLabel = agentWaitingLabel,
                 browserSettingsState = browserSettingsState,
                 editingAddressState = editingAddressState,
                 addressDraftState = addressDraftState,

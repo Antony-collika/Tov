@@ -772,6 +772,12 @@ internal fun BrowserSession.stopGuardActive(): Boolean =
         (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
 
 internal fun BrowserSession.syncKeyboardGate() {
+    if (_taskBrief.value == null &&
+        (_ownership.value == BrowserOwnership.AgentDriving ||
+            _ownership.value == BrowserOwnership.Paused)
+    ) {
+        _ownership.value = BrowserOwnership.UserDriving
+    }
     drivers.entries.forEach { (tabId, driver) ->
         driver.setKeyboardLocked(
             KeyboardLockPolicy.isLocked(
@@ -1139,7 +1145,8 @@ fun BrowserSession.reopenAfterStop() {
     stoppedForRunKey = null
     _liveBrowserTask.value = null
     _taskBrief.value = null
-    _ownership.value = BrowserOwnership.Paused
+    _ownership.value = BrowserOwnership.UserDriving
+    syncKeyboardGate()
     auditLog.log(sessionId, "reopen_after_stop", emptyMap())
 }
 
@@ -1584,7 +1591,7 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
         updateTabsFlow()
         persistSession()
     }
-    _ownership.value = BrowserOwnership.Paused
+    _ownership.value = BrowserOwnership.UserDriving
     updateTabsFlow()
     auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
     agentTab()?.let { captureStateForPersistence(it, force = true) }

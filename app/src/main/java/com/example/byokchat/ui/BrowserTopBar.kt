@@ -102,7 +102,7 @@ internal fun BrowserTopBar(
     currentUrl: String,
     currentTitle: String?,
     activeMode: TabMode,
-    anyApprovalWaiting: Boolean,
+    agentWaitingLabel: String?,
     browserSettingsState: MutableState<BrowserSettings>,
     editingAddressState: MutableState<Boolean>,
     addressDraftState: MutableState<TextFieldValue>,
@@ -564,26 +564,24 @@ internal fun BrowserTopBar(
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    when {
-                        ownership == BrowserOwnership.Stopped ->
-                            "Task stopped"
-                        anyApprovalWaiting ||
-                            activeTool?.phase ==
-                            com.example.byokchat.chat.ActiveToolPhase.WAITING_APPROVAL ->
-                            "Waiting for your approval"
-                        ownership ==
-                            BrowserOwnership.CheckingChanges ->
-                            "Checking what changed…"
-                        agentStatusMode == AgentStatusMode.PAUSING ->
-                            AgentStatus.wordAt(
-                                agentStatusMode, statusWordTick,
-                            ) + if (takeoverExpired) {
-                                ""
+                    BrowserUiText.driveStatusText(
+                        ownership = ownership,
+                        taskActive = taskActive,
+                        viewedIsAgentTab =
+                            activeTab?.isAgentActive == true,
+                        waitingLabel = agentWaitingLabel
+                            ?: if (activeTool?.phase ==
+                                com.example.byokchat.chat
+                                    .ActiveToolPhase.WAITING_APPROVAL
+                            ) {
+                                "your approval"
                             } else {
-                                " · " + BrowserUiText.formatCountdown(
-                                    takeoverRemaining,
-                                )
-                            }
+                                null
+                            },
+                        takeoverActive = takeoverActive,
+                        takeoverExpired = takeoverExpired,
+                        takeoverRemainingSeconds = takeoverRemaining,
+                    ) ?: when {
                         activeTool != null -> activeTool.phrase
                         agentStatusMode == AgentStatusMode.SLEEPING ->
                             idlePhrase
