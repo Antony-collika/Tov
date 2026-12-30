@@ -1,10 +1,7 @@
 package com.example.byokchat.browser
 
 import android.content.Context
-import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 
@@ -24,38 +21,11 @@ internal fun WebViewDriver.hideKeyboardForAgent() {
     mainHandler.post {
         runCatching {
             val wv = webView ?: return@post
-            if (virtualHostedNow || !wv.isAttachedToWindow ||
-                !wv.isShown || wv.windowVisibility != View.VISIBLE
-            ) {
-                return@post
-            }
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
                 as? InputMethodManager
             imm?.hideSoftInputFromWindow(wv.windowToken, 0)
         }
     }
-}
-
-internal fun WebViewDriver.pasteFromClipboardImpl(): Boolean {
-    val wv = webView ?: return false
-    if (keyboardGate.isSuppressed()) return false
-    return runCatching {
-        wv.requestFocus()
-        val now = SystemClock.uptimeMillis()
-        val meta = KeyEvent.META_CTRL_ON or
-            KeyEvent.META_CTRL_LEFT_ON
-        val down = KeyEvent(
-            now, now, KeyEvent.ACTION_DOWN,
-            KeyEvent.KEYCODE_V, 0, meta,
-        )
-        val up = KeyEvent(
-            now, now, KeyEvent.ACTION_UP,
-            KeyEvent.KEYCODE_V, 0, meta,
-        )
-        val downHandled = wv.dispatchKeyEvent(down)
-        val upHandled = wv.dispatchKeyEvent(up)
-        downHandled || upHandled
-    }.getOrDefault(false)
 }
 
 internal fun WebViewDriver.onRealUserTapImpl(fx: Float, fy: Float) {
@@ -83,10 +53,7 @@ internal fun WebViewDriver.restoreKeyboardAttempt(
                 if (keyboardGate.isSuppressed()) {
                     return@evaluateJavascript
                 }
-                if (EditableHit.shouldRestore(
-                        unquoteJsResult(raw ?: ""),
-                    )
-                ) {
+                if (unquoteJsResult(raw ?: "") == "editable") {
                     runCatching {
                         wv.requestFocus()
                         val imm = wv.context

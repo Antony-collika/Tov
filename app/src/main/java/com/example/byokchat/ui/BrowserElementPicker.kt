@@ -34,6 +34,12 @@ internal val FOCUS_READ_JS: String by lazy {
     JsAssets.load("js/element-picker-focus-read.js")
 }
 
+internal fun pasteInsertJs(text: String): String =
+    JsAssets.fill(
+        "js/element-picker-paste.js",
+        "text" to (JSONObject.quote(text)).toString(),
+    )
+
 internal fun parseFocusedField(json: String): Boolean = runCatching {
     JSONObject(json).optBoolean("focused")
 }.getOrDefault(false)

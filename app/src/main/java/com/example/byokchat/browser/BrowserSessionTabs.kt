@@ -607,19 +607,6 @@ suspend fun BrowserSession.evaluateForUi(js: String): String {
     return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
 }
 
-fun BrowserSession.pasteIntoViewedTab(): Boolean {
-    val tab = viewedTab() ?: return false
-    if (KeyboardLockPolicy.isLocked(
-            _ownership.value,
-            tab.id,
-            agentTabIdInternal,
-        )
-    ) {
-        return false
-    }
-    return drivers[tab.id]?.pasteFromClipboard() == true
-}
-
 suspend fun BrowserSession.newTab(url: String? = null): BrowserSnapshot {
     awaitAgentDriving()?.let { return errorSnapshot(it) }
     ensureAgentTask(createTabIfMissing = false)

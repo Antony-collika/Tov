@@ -105,8 +105,6 @@ interface BrowserDriver {
 
     fun onRealUserTap(fx: Float, fy: Float) {}
 
-    fun pasteFromClipboard(): Boolean = false
-
     fun onForwardedTouch() {}
 
     suspend fun ensureViewport() {}

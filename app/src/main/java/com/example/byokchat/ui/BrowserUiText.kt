@@ -144,48 +144,6 @@ object BrowserUiText {
         }
     }
 
-    fun driveStatusText(
-        ownership: BrowserOwnership,
-        taskActive: Boolean,
-        viewedIsAgentTab: Boolean,
-        waitingLabel: String?,
-        takeoverActive: Boolean,
-        takeoverExpired: Boolean,
-        takeoverRemainingSeconds: Int,
-    ): String? {
-        if (ownership == BrowserOwnership.Stopped) {
-            return "Task stopped"
-        }
-        if (!taskActive) return null
-        if (!waitingLabel.isNullOrBlank()) {
-            return "Agent is waiting for $waitingLabel"
-        }
-        return when (ownership) {
-            BrowserOwnership.AgentDriving ->
-                if (viewedIsAgentTab) {
-                    "Agent is driving this tab"
-                } else {
-                    "Agent is driving another tab"
-                }
-            BrowserOwnership.CheckingChanges ->
-                "Checking what changed…"
-            BrowserOwnership.UserDriving ->
-                if (takeoverActive) {
-                    "You are driving this tab · " +
-                        formatCountdown(takeoverRemainingSeconds)
-                } else {
-                    "You are driving this tab"
-                }
-            BrowserOwnership.Paused ->
-                if (takeoverExpired) {
-                    "Takeover ended · you are driving"
-                } else {
-                    "You are driving this tab"
-                }
-            BrowserOwnership.Stopped -> "Task stopped"
-        }
-    }
-
     fun pasteButtonVisible(
         userDriving: Boolean,
         clipboardHasText: Boolean,

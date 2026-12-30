@@ -105,7 +105,6 @@ import com.example.byokchat.browser.openPopupCard
 import com.example.byokchat.browser.stopMotionRecording
 import com.example.byokchat.browser.clearFind
 import com.example.byokchat.browser.evaluateForUi
-import com.example.byokchat.browser.pasteIntoViewedTab
 import com.example.byokchat.browser.findInPage
 import com.example.byokchat.browser.findNext
 import com.example.byokchat.browser.getText
@@ -516,16 +515,11 @@ internal fun BoxScope.BrowserWebOverlays(
         Button(
             onClick = {
                 focusedField = false
-                if (!session.pasteIntoViewedTab()) {
-                    browserToast(
-                        context,
-                        "Paste did not go through. " +
-                            "Tap the field and try again.",
-                    )
+                scope.launch {
+                    session.evaluateForUi(pasteInsertJs(pasteClip))
                 }
             },
             modifier = Modifier.align(Alignment.BottomEnd)
-                .imePadding()
                 .padding(
                     end = 16.dp,
                     bottom = if (notice != null) 84.dp else 16.dp,

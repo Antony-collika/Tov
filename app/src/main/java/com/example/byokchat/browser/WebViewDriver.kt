@@ -147,9 +147,6 @@ class WebViewDriver(
     override fun onRealUserTap(fx: Float, fy: Float) =
         onRealUserTapImpl(fx, fy)
 
-    override fun pasteFromClipboard(): Boolean =
-        pasteFromClipboardImpl()
-
     internal var cosmeticHandler: ScriptHandler? = null
 
     internal var mediaSignalHandler: ScriptHandler? = null

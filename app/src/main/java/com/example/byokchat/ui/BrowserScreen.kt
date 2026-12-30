@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,7 +63,6 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BlankBrowserHealPolicy
-import com.example.byokchat.browser.BlankBrowserHealTracker
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.DeviceOrientation
@@ -313,33 +313,14 @@ fun BrowserScreen(
     val agentDrivingViewedTab = activeTab?.let { tab ->
         KeyboardLockPolicy.isLocked(ownership, tab.id, agentTabId)
     } ?: false
-    val pasteUserDriving = !agentDrivingViewedTab
-    val applyWebImePadding = remember(context) {
-        WebViewKeyboardPolicy.shouldApplyImePadding(
-            runCatching {
-                androidx.webkit.WebViewCompat
-                    .getCurrentWebViewPackage(context)?.versionName
-            }.getOrNull(),
-        )
-    }
+    val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
+        ownership == BrowserOwnership.Paused ||
+        ownership == BrowserOwnership.Stopped
     val agentWaitingPasswordBox = passwordBoxes.values
         .firstOrNull { it.agentWaiting }
-    val agentWaitingLabel = when {
-        pendingSite != null ->
-            "your approval to use ${pendingSite?.host}"
-        pendingSensitive != null ->
-            "your approval: ${pendingSensitive?.actionLabel}"
-        pendingScript != null ->
-            "your approval to run a script"
-        pendingUserScript != null ->
-            "your approval to save a script"
-        agentWaitingPasswordBox != null && loginManualTyping ->
-            "you to sign in manually"
-        agentWaitingPasswordBox != null ->
-            "you to handle sign-in on " +
-                agentWaitingPasswordBox.host
-        else -> null
-    }
+    val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
+        pendingSensitive != null || pendingUserScript != null ||
+        agentWaitingPasswordBox != null
 
     val browserSettingsState = remember { mutableStateOf(session.browserSettings()) }
     var browserSettings by browserSettingsState
@@ -493,19 +474,23 @@ fun BrowserScreen(
     var dragEnd by dragEndState
     val webAreaSizeState = remember { mutableStateOf(IntSize.Zero) }
     var webAreaSize by webAreaSizeState
-    val paintHealTracker = remember { BlankBrowserHealTracker() }
+    val paintHealIncidentState = remember { mutableStateOf("") }
+    var paintHealIncident by paintHealIncidentState
+    val paintHealReattachedState = remember { mutableStateOf(false) }
+    var paintHealReattached by paintHealReattachedState
     LaunchedEffect(
-        webView, activeTabId, browserResumeSeq,
-        webViewAttachSeq,
+        webView, browserResumed, browserResumeSeq,
+        webViewAttachSeq, webAreaSize, viewedVirtualHosted,
     ) {
         val wv = webView ?: return@LaunchedEffect
         if (!browserResumed) return@LaunchedEffect
         delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
-        val incident = paintHealTracker.onCheck(
-            activeTabId,
-            browserResumeSeq,
-            webViewAttachSeq,
-        )
+        val incident = "$activeTabId|$browserResumeSeq|" +
+            "${webAreaSize.width}x${webAreaSize.height}"
+        if (incident != paintHealIncident) {
+            paintHealIncident = incident
+            paintHealReattached = false
+        }
         suspend fun confirmPaint(): Boolean {
             if (!BlankBrowserHealPolicy.shouldCheck(
                     browserResumed = browserResumed,
@@ -545,7 +530,7 @@ fun BrowserScreen(
             when (BlankBrowserHealPolicy.nextStep(
                 confirmed = confirmed,
                 repaintTried = repaintTried,
-                reattachTried = paintHealTracker.reattachTried,
+                reattachTried = paintHealReattached,
             )) {
                 BlankBrowserHealPolicy.Step.CONFIRMED -> return@LaunchedEffect
                 BlankBrowserHealPolicy.Step.REPAINT -> {
@@ -553,7 +538,7 @@ fun BrowserScreen(
                     session.logBlankBrowserHeal("repaint", incident)
                 }
                 BlankBrowserHealPolicy.Step.REATTACH -> {
-                    paintHealTracker.onHealReattach(webViewAttachSeq)
+                    paintHealReattached = true
                     session.logBlankBrowserHeal("reattach", incident)
                     webViewHealTick++
                     return@LaunchedEffect
@@ -906,7 +891,7 @@ fun BrowserScreen(
         briefInput = ""
     }
 
-    LaunchedEffect(pasteUserDriving) {
+    LaunchedEffect(ownership) {
         while (pasteUserDriving) {
             clipboardText = runCatching { clipboard.getText()?.text }.getOrNull()?.takeIf { it.isNotBlank() }
             delay(2000)
@@ -914,7 +899,7 @@ fun BrowserScreen(
         if (!pasteUserDriving) clipboardText = null
     }
 
-    LaunchedEffect(pasteUserDriving, clipboardText, activeTabId) {
+    LaunchedEffect(ownership, clipboardText, activeTabId) {
         if (!pasteUserDriving || clipboardText == null) {
             focusedField = false
             return@LaunchedEffect
@@ -948,7 +933,7 @@ fun BrowserScreen(
                 currentUrl = currentUrl,
                 currentTitle = currentTitle,
                 activeMode = activeMode,
-                agentWaitingLabel = agentWaitingLabel,
+                anyApprovalWaiting = anyApprovalWaiting,
                 browserSettingsState = browserSettingsState,
                 editingAddressState = editingAddressState,
                 addressDraftState = addressDraftState,
@@ -976,7 +961,7 @@ fun BrowserScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding),
+            Modifier.fillMaxSize().padding(padding).imePadding(),
         ) {
             val pullEnabled = !agentDrivingViewedTab &&
                 !selecting && !capturing && !editingAddress &&
@@ -1003,7 +988,6 @@ fun BrowserScreen(
                 activeMode = activeMode,
                 agentDrivingViewedTab = agentDrivingViewedTab,
                 pasteUserDriving = pasteUserDriving,
-                applyWebImePadding = applyWebImePadding,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
                 webViewHealTickState = webViewHealTickState,

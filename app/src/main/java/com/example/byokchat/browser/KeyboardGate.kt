@@ -17,26 +17,31 @@ class AgentKeyboardGate {
     private var locked: Boolean = false
 
     @Volatile
-    private var restorePending: Boolean = false
+    private var agentActionActive: Boolean = false
 
     @Synchronized
     fun setLocked(value: Boolean): Boolean {
-        if (value == locked) return false
+        val wasSuppressed = isSuppressed()
         locked = value
-        if (value) restorePending = true
-        return value
+        if (!value) agentActionActive = false
+        return value && !wasSuppressed
     }
 
-    fun beginAgentAction(): Boolean = locked
+    @Synchronized
+    fun beginAgentAction(): Boolean {
+        val wasSuppressed = isSuppressed()
+        agentActionActive = true
+        return !wasSuppressed
+    }
 
     fun isLocked(): Boolean = locked
 
-    fun isSuppressed(): Boolean = locked
+    fun isSuppressed(): Boolean = locked || agentActionActive
 
     @Synchronized
     fun onRealUserTouch(): Boolean {
-        if (locked || !restorePending) return false
-        restorePending = false
+        if (locked) return false
+        agentActionActive = false
         return true
     }
 
@@ -50,7 +55,4 @@ object EditableHit {
             "fx" to (fx).toString(),
             "fy" to (fy).toString(),
         ).trimIndent()
-
-    fun shouldRestore(result: String): Boolean =
-        result == "editable" || result == "iframe"
 }

@@ -382,7 +382,7 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.stop()
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
 
         val refused = session.navigate("https://example.com")
@@ -398,7 +398,7 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.endAgentRun(null, com.example.byokchat.browser.AgentRunEnd.NORMAL)
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
         assertEquals(2, session.tabs.value.size)
         assertTrue(session.tabs.value.any { it.mode == TabMode.AI_COLLAB })
@@ -537,7 +537,7 @@ class BrowserSessionTest {
         assertNull(session.taskBrief.value)
         assertFalse(session.taskActive.value)
         assertFalse(session.takeoverActiveFlow.value)
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         val handback = session.handBack()
         assertTrue(handback.summary.contains("nothing to hand back"))
 
@@ -1416,7 +1416,7 @@ class BrowserSessionTest {
         session.startTask("browse")
         session.navigate("https://example.com")
         session.stop()
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
 
         session.beginAgentRun("run-1")
@@ -1439,27 +1439,9 @@ class BrowserSessionTest {
         session.navigate("https://example.com")
         session.stop()
         session.reopenAfterStop()
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
         assertNull(session.taskBrief.value)
     }
-
-    @Test
-    fun `driving states without live task heal to user driving`() =
-        runBlocking {
-            val session = newSession()
-            session._ownership.value = BrowserOwnership.AgentDriving
-            session.syncKeyboardGate()
-            assertEquals(
-                BrowserOwnership.UserDriving,
-                session.ownership.value,
-            )
-            session._ownership.value = BrowserOwnership.Paused
-            session.syncKeyboardGate()
-            assertEquals(
-                BrowserOwnership.UserDriving,
-                session.ownership.value,
-            )
-        }
 
     @Test
     fun `error snapshot does not borrow the user tab`() = runBlocking {
@@ -1501,7 +1483,7 @@ class BrowserSessionTest {
             assertTrue(session.tabs.value.any { it.mode == TabMode.AI_COLLAB })
 
             session.endAgentRun("run-x", kind)
-            assertEquals("kind=$kind", BrowserOwnership.UserDriving, session.ownership.value)
+            assertEquals("kind=$kind", BrowserOwnership.Paused, session.ownership.value)
             assertNull("kind=$kind", session.taskBrief.value)
             assertTrue(
                 "kind=$kind chat keeps its AI tab for the next turn",
@@ -1534,7 +1516,7 @@ class BrowserSessionTest {
         session.stop()
         delay(100)
         assertEquals("sub:web:123", notified)
-        assertEquals(BrowserOwnership.UserDriving, session.ownership.value)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
     }
 
     @Test

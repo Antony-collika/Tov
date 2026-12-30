@@ -253,7 +253,6 @@ fun BrowserSession.beginManualLogin() {
         )
     }
     _ownership.value = BrowserOwnership.UserDriving
-    syncKeyboardGate()
     auditLog.log(sessionId, "login_manual_typing", emptyMap())
 }
 
@@ -304,7 +303,6 @@ suspend fun BrowserSession.fillPasswordBox(tabId: String, username: String): Str
         ) {
             takeoverActive = false
             _ownership.value = BrowserOwnership.AgentDriving
-            syncKeyboardGate()
         }
         if (agentTab()?.id == tabId) scanCurrentTab(null)
     } else {
@@ -359,7 +357,6 @@ internal fun BrowserSession.restoreAgentDrivingAfterBox() {
     ) {
         takeoverActive = false
         _ownership.value = BrowserOwnership.AgentDriving
-        syncKeyboardGate()
     }
 }
 
