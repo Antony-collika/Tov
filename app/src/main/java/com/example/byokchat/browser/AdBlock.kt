@@ -47,6 +47,11 @@ object CloudflareChallenge {
             "cf-turnstile" in low && "challenges.cloudflare.com" in low
     }
 
+    fun guarded(script: String): String =
+        "if(!(location.hostname==='challenges.cloudflare.com'||" +
+            "location.pathname.indexOf('/cdn-cgi/challenge-platform/')>=0)){" +
+            script + "}"
+
         val JS_CHECK: String by lazy {
         JsAssets.load("js/cloudflare-check.js")
     }

@@ -169,4 +169,47 @@ class AdBlockTest {
             ),
         )
     }
+
+    @Test
+    fun injectedScriptsSkipChallengeOriginBeforeRunning() {
+        val guarded = CloudflareChallenge.guarded("(function(){})()")
+        assertTrue(
+            guarded.startsWith(
+                "if(!(location.hostname==='challenges.cloudflare.com'",
+            ),
+        )
+        assertTrue(guarded.contains("/cdn-cgi/challenge-platform/"))
+        assertTrue(guarded.endsWith("(function(){})()}"))
+    }
+
+    @Test
+    fun diagnosticsShowAdsOffAndRealUserAgent() {
+        val lines = WebViewDiagnostics.lines(
+            webViewPackage = "com.google.android.webview",
+            webViewVersion = "131.0.6778.39",
+            defaultUserAgent = "Mozilla/5.0 (Linux; Android 14; wv)",
+            settings = BrowserSettings(
+                adBlock = false,
+                hideNotices = true,
+                youtubeAdBlock = true,
+                blockThirdPartyCookies = true,
+            ),
+            documentStartSupported = true,
+        ).toMap()
+        assertEquals(
+            "com.google.android.webview 131.0.6778.39",
+            lines["WebView"],
+        )
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 14; wv)",
+            lines["Default user agent"],
+        )
+        assertEquals("Off", lines["Block ads and trackers"])
+        assertEquals("Off", lines["Hide cookie notices"])
+        assertEquals("Off", lines["YouTube ad block"])
+        assertEquals(
+            "Blocked, allowed on challenge pages",
+            lines["Third-party cookies"],
+        )
+    }
 }

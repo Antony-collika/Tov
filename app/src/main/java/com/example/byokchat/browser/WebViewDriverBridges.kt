@@ -49,8 +49,10 @@ internal fun WebViewDriver.applyPasswordCapture(wv: WebView) {
         passwordCaptureHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
                 wv,
-                PasswordCaptureScript.script(
-                    passwordToken, passwordOfferEnabled,
+                CloudflareChallenge.guarded(
+                    PasswordCaptureScript.script(
+                        passwordToken, passwordOfferEnabled,
+                    ),
                 ),
                 setOf("*"),
             )
@@ -68,6 +70,7 @@ internal fun WebViewDriver.applyPasswordCapture(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyPasswordBridge(wv: WebView) {
+    if (!passwordCaptureEnabled) return
     if (passwordBridgeInstalled || !webMessageListenerSupported) return
     passwordBridgeInstalled = runCatching {
         WebViewCompat.addWebMessageListener(
@@ -115,7 +118,8 @@ internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
         if (key in autoRunHandlers) continue
         val handler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
-                wv, registration.js, registration.originRules,
+                wv, CloudflareChallenge.guarded(registration.js),
+                registration.originRules,
             )
         }.getOrNull()
         if (handler != null) autoRunHandlers[key] = handler

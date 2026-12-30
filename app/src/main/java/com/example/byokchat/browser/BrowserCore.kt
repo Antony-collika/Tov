@@ -41,9 +41,6 @@ object UserAgents {
         return match?.groupValues?.get(1) ?: "120"
     }
 
-    fun stripWebViewMarker(userAgent: String): String =
-        userAgent.replace(Regex(";\\s*wv(?=[;)])"), "")
-
     fun resolve(
         choice: UserAgentChoice,
         desktopSite: Boolean,
@@ -53,8 +50,7 @@ object UserAgents {
         if (desktopSite) return windowsChrome(chrome)
         return when (choice) {
             UserAgentChoice.DEFAULT ->
-                defaultUserAgent?.let { stripWebViewMarker(it) }
-                    ?.takeIf { it.isNotBlank() }
+                defaultUserAgent?.takeIf { it.isNotBlank() }
                     ?: androidPhone(chrome)
             UserAgentChoice.ANDROID_PHONE -> androidPhone(chrome)
             UserAgentChoice.ANDROID_TABLET ->
