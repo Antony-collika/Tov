@@ -1,6 +1,8 @@
 package com.example.byokchat.browser
 
 import android.content.Context
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
@@ -39,7 +41,20 @@ internal fun WebViewDriver.pasteFromClipboardImpl(): Boolean {
     if (keyboardGate.isSuppressed()) return false
     return runCatching {
         wv.requestFocus()
-        wv.onTextContextMenuItem(android.R.id.paste)
+        val now = SystemClock.uptimeMillis()
+        val meta = KeyEvent.META_CTRL_ON or
+            KeyEvent.META_CTRL_LEFT_ON
+        val down = KeyEvent(
+            now, now, KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_V, 0, meta,
+        )
+        val up = KeyEvent(
+            now, now, KeyEvent.ACTION_UP,
+            KeyEvent.KEYCODE_V, 0, meta,
+        )
+        val downHandled = wv.dispatchKeyEvent(down)
+        val upHandled = wv.dispatchKeyEvent(up)
+        downHandled || upHandled
     }.getOrDefault(false)
 }
 
