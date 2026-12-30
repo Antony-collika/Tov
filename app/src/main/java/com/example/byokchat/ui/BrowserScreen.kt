@@ -313,9 +313,7 @@ fun BrowserScreen(
     val agentDrivingViewedTab = activeTab?.let { tab ->
         KeyboardLockPolicy.isLocked(ownership, tab.id, agentTabId)
     } ?: false
-    val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
-        ownership == BrowserOwnership.Paused ||
-        ownership == BrowserOwnership.Stopped
+    val pasteUserDriving = !agentDrivingViewedTab
     val agentWaitingPasswordBox = passwordBoxes.values
         .firstOrNull { it.agentWaiting }
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
@@ -891,7 +889,7 @@ fun BrowserScreen(
         briefInput = ""
     }
 
-    LaunchedEffect(ownership) {
+    LaunchedEffect(pasteUserDriving) {
         while (pasteUserDriving) {
             clipboardText = runCatching { clipboard.getText()?.text }.getOrNull()?.takeIf { it.isNotBlank() }
             delay(2000)
@@ -899,7 +897,7 @@ fun BrowserScreen(
         if (!pasteUserDriving) clipboardText = null
     }
 
-    LaunchedEffect(ownership, clipboardText, activeTabId) {
+    LaunchedEffect(pasteUserDriving, clipboardText, activeTabId) {
         if (!pasteUserDriving || clipboardText == null) {
             focusedField = false
             return@LaunchedEffect

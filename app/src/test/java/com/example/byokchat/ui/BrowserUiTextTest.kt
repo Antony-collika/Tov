@@ -245,6 +245,7 @@ class BrowserUiTextTest {
         }
     }
 
+    @Test
     fun pasteButtonNeedsDrivingClipboardAndFocus() {
         assertEquals(true, BrowserUiText.pasteButtonVisible(true, true, true))
         assertEquals(false, BrowserUiText.pasteButtonVisible(false, true, true))

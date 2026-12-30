@@ -60,14 +60,17 @@ class KeyboardGateTest {
     }
 
     @Test
-    fun agentFillHidesOnceAndStaysSuppressed() {
+    fun agentActionAloneNeverSuppressesKeyboard() {
         val gate = AgentKeyboardGate()
+        assertFalse(gate.beginAgentAction())
+        assertFalse(gate.isSuppressed())
+        assertFalse(gate.onRealUserTouch())
+        gate.setLocked(true)
         assertTrue(gate.beginAgentAction())
-        assertFalse(gate.beginAgentAction())
-        assertFalse(gate.setLocked(true))
         assertTrue(gate.isSuppressed())
+        gate.setLocked(false)
         assertFalse(gate.beginAgentAction())
-        assertTrue(gate.isSuppressed())
+        assertFalse(gate.isSuppressed())
     }
 
     @Test
@@ -82,23 +85,28 @@ class KeyboardGateTest {
     }
 
     @Test
-    fun realTouchRestoresEveryTimeWhenUnlocked() {
+    fun realTouchRestoresOnlyOnceAfterSuppression() {
         val gate = AgentKeyboardGate()
-        gate.beginAgentAction()
-        assertTrue(gate.onRealUserTouch())
-        assertFalse(gate.isSuppressed())
-        assertTrue(gate.onRealUserTouch())
-        assertTrue(gate.onRealUserTouch())
-    }
-
-    @Test
-    fun unlockClearsAgentActionSuppression() {
-        val gate = AgentKeyboardGate()
-        gate.beginAgentAction()
+        assertFalse(gate.onRealUserTouch())
+        assertFalse(gate.onRealUserTouch())
         gate.setLocked(true)
+        assertFalse(gate.onRealUserTouch())
         gate.setLocked(false)
         assertFalse(gate.isSuppressed())
         assertTrue(gate.onRealUserTouch())
+        assertFalse(gate.onRealUserTouch())
+        assertFalse(gate.onRealUserTouch())
+    }
+
+    @Test
+    fun unlockOpensGateImmediatelyWithoutTouch() {
+        val gate = AgentKeyboardGate()
+        gate.setLocked(true)
+        assertTrue(gate.isSuppressed())
+        gate.setLocked(false)
+        assertFalse(gate.isLocked())
+        assertFalse(gate.isSuppressed())
+        assertFalse(gate.beginAgentAction())
     }
 
     @Test
@@ -109,5 +117,16 @@ class KeyboardGateTest {
         assertTrue(js.contains("shadowRoot"))
         assertTrue(js.contains("contentDocument"))
         assertTrue(js.contains("isContentEditable"))
+        assertTrue(js.contains("inaccessibleIframe"))
+        assertTrue(js.contains("'iframe'"))
+    }
+
+    @Test
+    fun restoreOnlyForEditableOrInaccessibleIframe() {
+        assertTrue(EditableHit.shouldRestore("editable"))
+        assertTrue(EditableHit.shouldRestore("iframe"))
+        assertFalse(EditableHit.shouldRestore("other"))
+        assertFalse(EditableHit.shouldRestore(""))
+        assertFalse(EditableHit.shouldRestore("null"))
     }
 }

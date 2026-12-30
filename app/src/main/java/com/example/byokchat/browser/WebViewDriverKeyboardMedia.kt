@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 
@@ -21,11 +22,25 @@ internal fun WebViewDriver.hideKeyboardForAgent() {
     mainHandler.post {
         runCatching {
             val wv = webView ?: return@post
+            if (virtualHostedNow || !wv.isAttachedToWindow ||
+                !wv.isShown || wv.windowVisibility != View.VISIBLE
+            ) {
+                return@post
+            }
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
                 as? InputMethodManager
             imm?.hideSoftInputFromWindow(wv.windowToken, 0)
         }
     }
+}
+
+internal fun WebViewDriver.pasteFromClipboardImpl(): Boolean {
+    val wv = webView ?: return false
+    if (keyboardGate.isSuppressed()) return false
+    return runCatching {
+        wv.requestFocus()
+        wv.onTextContextMenuItem(android.R.id.paste)
+    }.getOrDefault(false)
 }
 
 internal fun WebViewDriver.onRealUserTapImpl(fx: Float, fy: Float) {
@@ -53,7 +68,10 @@ internal fun WebViewDriver.restoreKeyboardAttempt(
                 if (keyboardGate.isSuppressed()) {
                     return@evaluateJavascript
                 }
-                if (unquoteJsResult(raw ?: "") == "editable") {
+                if (EditableHit.shouldRestore(
+                        unquoteJsResult(raw ?: ""),
+                    )
+                ) {
                     runCatching {
                         wv.requestFocus()
                         val imm = wv.context

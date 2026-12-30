@@ -33,16 +33,14 @@
             }
             var tag=(el.tagName||'').toUpperCase();
             if(tag==='IFRAME'||tag==='FRAME'){
-              try{
-                var doc=el.contentDocument;
-                if(doc){
-                  var r=el.getBoundingClientRect();
-                  var innerFrame=hitAt(doc,x-r.left,y-r.top,depth+1);
-                  if(innerFrame)return innerFrame;
-                  var frameActive=deepActive(doc);
-                  if(frameActive&&editable(frameActive))return frameActive;
-                }
-              }catch(e){}
+              var doc=null;
+              try{doc=el.contentDocument;}catch(e){}
+              if(!doc)return {inaccessibleIframe:true};
+              var r=el.getBoundingClientRect();
+              var innerFrame=hitAt(doc,x-r.left,y-r.top,depth+1);
+              if(innerFrame)return innerFrame;
+              var frameActive=deepActive(doc);
+              if(frameActive&&editable(frameActive))return frameActive;
               return el;
             }
             return el;
@@ -52,6 +50,7 @@
             var px=(vv?vv.offsetLeft:0)+${fx}*(vv?vv.width:window.innerWidth);
             var py=(vv?vv.offsetTop:0)+${fy}*(vv?vv.height:window.innerHeight);
             var hit=hitAt(document,px,py,0);
+            if(hit&&hit.inaccessibleIframe)return 'iframe';
             if(hit&&editable(hit))return 'editable';
             return 'other';
           }catch(e){return 'other';}

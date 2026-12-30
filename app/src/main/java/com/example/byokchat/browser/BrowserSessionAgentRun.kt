@@ -1665,6 +1665,7 @@ suspend fun BrowserSession.handBack(): HandbackState {
     takeoverActive = false
     agentTab()?.let { setAgentTab(it) }
     _ownership.value = BrowserOwnership.CheckingChanges
+    syncKeyboardGate()
     val snap = scanCurrentTab(null)
     if (takeoverPause != pauseAtStart ||
         _ownership.value != BrowserOwnership.CheckingChanges
