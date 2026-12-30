@@ -83,6 +83,21 @@ object SiteModeTable {
             .firstOrNull { levels(it) == complete(levels) }
             ?: SiteMode.CUSTOM
 
+    fun closestMode(
+        levels: Map<SiteAction, PermissionLevel>,
+    ): SiteMode {
+        val complete = complete(levels)
+        return listOf(
+            SiteMode.RELAXED,
+            SiteMode.BALANCED,
+            SiteMode.STRICT,
+        ).minBy { mode ->
+            SiteAction.entries.count { action ->
+                levels(mode)[action] != complete[action]
+            }
+        }
+    }
+
     fun complete(
         levels: Map<SiteAction, PermissionLevel>,
     ): Map<SiteAction, PermissionLevel> {

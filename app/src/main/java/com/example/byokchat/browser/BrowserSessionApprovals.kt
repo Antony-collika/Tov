@@ -5,7 +5,6 @@ import com.example.byokchat.data.normalizeBrowserHost
 import com.example.byokchat.tools.ApprovalOutcome
 import com.example.byokchat.util.awaitingUser
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -328,6 +327,8 @@ internal fun BrowserSession.onRedirectHeld(tab: TabState, url: String) {
                 objectDetail = "Redirect from " +
                     hostOf(tab.url).ifBlank { "the current page" } +
                     " to $host.",
+                redirectSourceHost = hostOf(tab.url)
+                    .takeIf { it.isNotBlank() },
             )
             if (!outcome.isApproved) {
                 auditLog.log(
@@ -475,7 +476,17 @@ internal fun BrowserSession.approvalContextDetail(
     }
     append("\nAction: ").append(actionLabel)
     if (objectDetail.isNotBlank()) {
-        append("\n").append(objectDetail.trim())
+        val known = listOf(
+            "File: ", "Upload input: ", "Saved script: ",
+            "Warning: ", "On: ",
+        )
+        objectDetail.trim().lines().forEach { line ->
+            append("\n")
+            if (known.none { line.startsWith(it) }) {
+                append("On: ")
+            }
+            append(line)
+        }
     }
     append("\nIf you allow: ").append(consequence)
     append("\nWhy asking: ").append(why)
@@ -557,6 +568,7 @@ fun BrowserSession.resolveOnboarding(
 internal suspend fun BrowserSession.requestSiteModeChoice(
     host: String,
     expired: Boolean,
+    redirectSourceHost: String? = null,
 ): SiteModeChoice? {
     val generation = taskGeneration
     val deadline = System.currentTimeMillis() + approvalTimeoutMs
@@ -573,6 +585,7 @@ internal suspend fun BrowserSession.requestSiteModeChoice(
                         ?: browserSettings()
                             .sitePermissionDurationDays,
                 expired = expired,
+                redirectSourceHost = redirectSourceHost,
             )
             _pendingSiteApproval.value = req
             try {
@@ -606,6 +619,7 @@ fun BrowserSession.resolveSiteApproval(choice: SiteModeChoice?) {
 
 internal suspend fun BrowserSession.ensureSiteProfile(
     host: String,
+    redirectSourceHost: String? = null,
 ): SitePermissionProfile? {
     val norm = normalizeBrowserHost(host)
     if (norm.isBlank()) return null
@@ -613,7 +627,9 @@ internal suspend fun BrowserSession.ensureSiteProfile(
     siteProfileFor(norm)?.let { return it }
     val expired = siteProfileFor(norm, includeExpired = true)
     val choice = requestSiteModeChoice(
-        HostFamily.bare(norm), expired = expired != null,
+        HostFamily.bare(norm),
+        expired = expired != null,
+        redirectSourceHost = redirectSourceHost,
     ) ?: return null
     return updateSitePermissionProfile(norm, choice)
 }
@@ -625,6 +641,8 @@ suspend fun BrowserSession.gateSiteAction(
     objectDetail: String = "",
     consequence: String,
     alwaysAskLabel: String? = null,
+    presentation: ApprovalPresentation =
+        ApprovalPresentation.STEP,
 ): SiteGateOutcome {
     val norm = normalizeBrowserHost(host)
     if (norm.isBlank()) {
@@ -662,6 +680,8 @@ suspend fun BrowserSession.gateSiteAction(
                 host = norm,
                 allowLabel = "Allow for this turn",
                 alwaysAskLabel = alwaysAskLabel,
+                presentation = ApprovalPresentation.THIS_TURN,
+                thisTurnActions = actions,
                 detail = approvalContextDetail(
                     host = norm,
                     actionLabel = actionLabel,
@@ -686,6 +706,13 @@ suspend fun BrowserSession.gateSiteAction(
                 host = norm,
                 allowLabel = "Allow once",
                 alwaysAskLabel = alwaysAskLabel,
+                presentation = if (
+                    presentation == ApprovalPresentation.STEP
+                ) {
+                    ApprovalPresentation.ONCE
+                } else {
+                    presentation
+                },
                 detail = approvalContextDetail(
                     host = norm,
                     actionLabel = actionLabel,
@@ -710,13 +737,25 @@ suspend fun BrowserSession.gateSiteAction(
 suspend fun BrowserSession.ensureSiteAccess(
     host: String,
     objectDetail: String = "",
-): ApprovalOutcome = gateSiteAction(
+    redirectSourceHost: String? = null,
+): ApprovalOutcome {
+    val norm = normalizeBrowserHost(host)
+    if (norm.isNotBlank() &&
+        ensureSiteProfile(norm, redirectSourceHost) == null
+    ) {
+        return ApprovalOutcome.Denied(
+            "The user did not choose permissions for $norm, " +
+                "so this step was not done.",
+        )
+    }
+    return gateSiteAction(
     host = host,
     action = SiteAction.ACCESS,
     actionLabel = "Open ${normalizeBrowserHost(host)}",
     objectDetail = objectDetail,
     consequence = "The agent opens and reads this site.",
 ).outcome
+}
 
 internal suspend fun BrowserSession.requestFixedApproval(
     host: String,
@@ -735,6 +774,11 @@ internal suspend fun BrowserSession.requestFixedApproval(
         actionLabel = actionLabel,
         host = norm.ifBlank { null },
         allowLabel = "Allow once",
+        presentation = when (kind) {
+            FixedAskKind.PAYMENT -> ApprovalPresentation.PAYMENT
+            FixedAskKind.DELETION -> ApprovalPresentation.DELETION
+            FixedAskKind.TRANSFER -> ApprovalPresentation.TRANSFER
+        },
         detail = approvalContextDetail(
             host = norm,
             actionLabel = actionLabel,
@@ -809,6 +853,7 @@ suspend fun BrowserSession.requestFillApproval(
             actionLabel = actionLabel,
             host = norm,
             allowLabel = "Allow once",
+            presentation = ApprovalPresentation.FILL,
             detail = approvalContextDetail(
                 host = norm,
                 actionLabel = actionLabel,
@@ -848,6 +893,7 @@ suspend fun BrowserSession.requestFillApproval(
             "The field is filled on this site."
         },
         alwaysAskLabel = alwaysAskLabel,
+        presentation = ApprovalPresentation.FILL,
     ).outcome
 }
 
@@ -864,6 +910,7 @@ internal suspend fun BrowserSession.requestUploadApproval(
     consequence = "Only this playground file is attached " +
         "to the upload input. It is sent when the page " +
         "submits it.",
+    presentation = ApprovalPresentation.UPLOAD,
 ).outcome
 
 internal suspend fun BrowserSession.requestDownloadGate(
@@ -881,6 +928,7 @@ internal suspend fun BrowserSession.requestDownloadGate(
             if (warning != null) "\nWarning: $warning" else "",
         consequence = "The file is downloaded to the agent " +
             "download folder.",
+        presentation = ApprovalPresentation.DOWNLOAD,
     )
     if (!gate.outcome.isApproved) return false
     if (warning != null && !gate.asked) {
@@ -910,6 +958,9 @@ internal suspend fun BrowserSession.requestApproval(
     allowLabel: String = "Allow once",
     detail: String = "",
     alwaysAskLabel: String? = null,
+    presentation: ApprovalPresentation =
+        ApprovalPresentation.STEP,
+    thisTurnActions: List<SiteAction> = emptyList(),
 ): ApprovalOutcome {
     val generation = taskGeneration
     val deadline = System.currentTimeMillis() + approvalTimeoutMs
@@ -925,6 +976,8 @@ internal suspend fun BrowserSession.requestApproval(
                 host = host,
                 allowLabel = allowLabel,
                 alwaysAskLabel = alwaysAskLabel,
+                presentation = presentation,
+                thisTurnActions = thisTurnActions,
             )
             _pendingSensitiveApproval.value = req
             auditLog.log(

@@ -7,84 +7,141 @@ import android.webkit.PermissionRequest
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.AgentWebOnboardingChoice
+import com.example.byokchat.browser.ApprovalPresentation
 import com.example.byokchat.browser.DownloadFolderPick
 import com.example.byokchat.browser.DownloadFolders
 import com.example.byokchat.browser.DownloadOwner
-import com.example.byokchat.browser.resolveDownloadFolderAsk
-import com.example.byokchat.browser.resolveDownloadWarning
-import com.example.byokchat.browser.GeolocationAsk
-import com.example.byokchat.browser.SafeBrowsingText
-import com.example.byokchat.browser.PermissionAsk
 import com.example.byokchat.browser.FileChooserAsk
+import com.example.byokchat.browser.GeolocationAsk
+import com.example.byokchat.browser.PermissionAsk
+import com.example.byokchat.browser.PermissionLevel
+import com.example.byokchat.browser.SafeBrowsingText
+import com.example.byokchat.browser.SiteMode
 import com.example.byokchat.browser.UserScriptApprovalDecision
 import com.example.byokchat.browser.UserScripts
-import com.example.byokchat.container
-import kotlinx.coroutines.launch
+import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.clearExternalLink
+import com.example.byokchat.browser.resolveDownloadFolderAsk
+import com.example.byokchat.browser.resolveDownloadWarning
 import com.example.byokchat.browser.resolveFileChooser
 import com.example.byokchat.browser.resolveGeolocationAsk
 import com.example.byokchat.browser.resolveJsDialog
+import com.example.byokchat.browser.resolveLoginOffer
+import com.example.byokchat.browser.resolveOnboarding
 import com.example.byokchat.browser.resolvePermissionAsk
 import com.example.byokchat.browser.resolveSafeBrowsingAsk
 import com.example.byokchat.browser.resolveScriptApproval
 import com.example.byokchat.browser.resolveSensitiveApproval
 import com.example.byokchat.browser.resolveSiteApproval
-import com.example.byokchat.browser.resolveOnboarding
-import com.example.byokchat.browser.resolveLoginOffer
-import com.example.byokchat.browser.AgentWebOnboardingChoice
-import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.resolveUserScriptApproval
+import com.example.byokchat.container
 
 internal val AgentPromptDialogProperties = DialogProperties(
     dismissOnBackPress = false,
     dismissOnClickOutside = false,
 )
 
+internal fun approvalTitle(
+    presentation: ApprovalPresentation,
+): String = when (presentation) {
+    ApprovalPresentation.THIS_TURN -> "Allow this-turn access again?"
+    ApprovalPresentation.PAYMENT -> "Allow this payment?"
+    ApprovalPresentation.DELETION -> "Allow this deletion?"
+    ApprovalPresentation.TRANSFER -> "Allow this transfer?"
+    ApprovalPresentation.UPLOAD -> "Allow this upload?"
+    ApprovalPresentation.DOWNLOAD -> "Allow this download?"
+    ApprovalPresentation.FILL -> "Allow filling this field?"
+    ApprovalPresentation.ONCE -> "Allow this step?"
+    ApprovalPresentation.STEP -> "Allow this step?"
+}
+
+internal fun approvalAllowLabel(
+    presentation: ApprovalPresentation,
+    fallback: String,
+): String = when (presentation) {
+    ApprovalPresentation.THIS_TURN -> "Allow for this turn"
+    ApprovalPresentation.PAYMENT -> "Allow payment"
+    ApprovalPresentation.DELETION -> "Allow deletion"
+    ApprovalPresentation.TRANSFER -> "Allow transfer"
+    ApprovalPresentation.UPLOAD -> "Allow upload"
+    ApprovalPresentation.DOWNLOAD -> fallback
+    ApprovalPresentation.FILL -> "Allow filling"
+    ApprovalPresentation.ONCE -> fallback
+    ApprovalPresentation.STEP -> fallback
+}
+
+@Composable
+private fun TechnicalDetails(
+    code: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    Row(
+        Modifier.clickable { onToggle() },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PermissionText(
+            "See technical details",
+            PermissionTokens.bodySmall,
+            color = PermissionTokens.teal,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    if (expanded) {
+        Text(
+            code,
+            fontFamily = FontFamily.Monospace,
+            style = PermissionTokens.caption,
+            color = PermissionTokens.ink,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .verticalScroll(rememberScrollState()),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val context = LocalContext.current
     val session = context.container.browserSession
-    val scope = rememberCoroutineScope()
     val pendingScript by session.pendingScriptApproval.collectAsState()
     val pendingSite by session.pendingSiteApproval.collectAsState()
-    val pendingSensitive by session.pendingSensitiveApproval.collectAsState()
+    val pendingSensitive by
+        session.pendingSensitiveApproval.collectAsState()
     val pendingOnboarding by session.pendingOnboarding.collectAsState()
     val pendingLoginOffer by session.pendingLoginOffer.collectAsState()
     val minimizedState = rememberMinimizedApprovalState()
-    val pendingUserScript by session.pendingUserScriptApproval.collectAsState()
+    val pendingUserScript by
+        session.pendingUserScriptApproval.collectAsState()
     val passwordBoxes by session.passwordBoxes.collectAsState()
     val loginManualTyping by session.loginManualTyping.collectAsState()
     val downloadFolderAsk by session.downloadFolderAsk.collectAsState()
@@ -94,20 +151,30 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     val jsDialogAsk by session.jsDialogAsk.collectAsState()
     val externalLink by session.externalLink.collectAsState()
     val safeBrowsingAsk by session.safeBrowsingAsk.collectAsState()
-    val downloadWarningAsk by session.downloadWarningAsk.collectAsState()
+    val downloadWarningAsk by
+        session.downloadWarningAsk.collectAsState()
 
-    var pendingPermissionRemember by remember { mutableStateOf<Boolean?>(null) }
-    var pendingGeolocationRemember by remember { mutableStateOf<Boolean?>(null) }
-    var pendingPermissionAsk by remember { mutableStateOf<PermissionAsk?>(null) }
-    var pendingGeolocationAsk by remember { mutableStateOf<GeolocationAsk?>(null) }
-    var pendingFileChooserAsk by remember { mutableStateOf<FileChooserAsk?>(null) }
+    var pendingPermissionRemember by
+        remember { mutableStateOf<Boolean?>(null) }
+    var pendingGeolocationRemember by
+        remember { mutableStateOf<Boolean?>(null) }
+    var pendingPermissionAsk by
+        remember { mutableStateOf<PermissionAsk?>(null) }
+    var pendingGeolocationAsk by
+        remember { mutableStateOf<GeolocationAsk?>(null) }
+    var pendingFileChooserAsk by
+        remember { mutableStateOf<FileChooserAsk?>(null) }
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         val allGranted = grants.values.all { it }
         pendingPermissionRemember?.let { remember ->
             pendingPermissionRemember = null
-            session.resolvePermissionAsk(remember, allGranted, pendingPermissionAsk)
+            session.resolvePermissionAsk(
+                remember,
+                allGranted,
+                pendingPermissionAsk,
+            )
             pendingPermissionAsk = null
             if (!allGranted) {
                 Toast.makeText(
@@ -119,11 +186,17 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         }
         pendingGeolocationRemember?.let { remember ->
             pendingGeolocationRemember = null
-            session.resolveGeolocationAsk(remember, allGranted, pendingGeolocationAsk)
+            session.resolveGeolocationAsk(
+                remember,
+                allGranted,
+                pendingGeolocationAsk,
+            )
             pendingGeolocationAsk = null
             if (!allGranted) {
                 Toast.makeText(
-                    context, "Location permission not given.", Toast.LENGTH_SHORT,
+                    context,
+                    "Location permission not given.",
+                    Toast.LENGTH_SHORT,
                 ).show()
             }
         }
@@ -149,9 +222,13 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
         if (uri != null) {
-            when (val pick = DownloadFolders.acceptTreeUri(context, uri)) {
+            when (
+                val pick = DownloadFolders.acceptTreeUri(context, uri)
+            ) {
                 is DownloadFolderPick.Rejected -> Toast.makeText(
-                    context, pick.message, Toast.LENGTH_LONG,
+                    context,
+                    pick.message,
+                    Toast.LENGTH_LONG,
                 ).show()
                 is DownloadFolderPick.Accepted ->
                     session.resolveDownloadFolderAsk(pick.folder)
@@ -184,7 +261,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     pendingSite?.let { req ->
         val choiceState = rememberSiteModeChoiceState(
             key = req,
-            initialMode = com.example.byokchat.browser.SiteMode.BALANCED,
+            initialMode = SiteMode.BALANCED,
             initialCustomLevels = null,
             initialIncludeSubdomains = true,
             initialDurationDays = req.initialDurationDays,
@@ -208,6 +285,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 } else {
                     "Manage permissions on this site"
                 },
+                redirectSourceHost = req.redirectSourceHost,
             )
         }
     }
@@ -216,8 +294,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         val current = req.currentProfile
         val choiceState = rememberSiteModeChoiceState(
             key = req,
-            initialMode = current?.mode
-                ?: com.example.byokchat.browser.SiteMode.BALANCED,
+            initialMode = current?.mode ?: SiteMode.BALANCED,
             initialCustomLevels = current?.customLevels,
             initialIncludeSubdomains =
                 current?.includeSubdomains ?: true,
@@ -225,25 +302,72 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 ?: session.browserSettings()
                     .sitePermissionDurationDays,
         )
+        var changing by remember(req) { mutableStateOf(false) }
         MinimizableApproval(
             id = "login-${System.identityHashCode(req)}",
             state = minimizedState,
             onMinimize = onOpenBrowser,
         ) { minimize ->
-            SiteModeChoiceDialog(
-                host = req.host,
-                state = choiceState,
-                confirmLabel = "Save",
-                denyLabel = "Keep current",
-                heading = "Permissions for ${req.host}",
-                onConfirm = { session.resolveLoginOffer(it) },
-                onDeny = { session.resolveLoginOffer(null) },
-                onMinimize = minimize,
-                contextText = "You just signed in to ${req.host}. " +
-                    "The agent now works with your signed-in " +
-                    "account there. Change what it may do on " +
-                    "this site, or keep the current permissions.",
-            )
+            if (!changing) {
+                PermissionDialogShell(
+                    footer = {
+                        PermissionDecisionButtons(
+                            denyLabel = "Keep current",
+                            allowLabel = "Change permissions",
+                            onDeny = {
+                                session.resolveLoginOffer(null)
+                            },
+                            onAllow = { changing = true },
+                            denyDanger = false,
+                        )
+                    },
+                ) {
+                    PermissionDialogHeader(
+                        title =
+                            "Change agent permissions for this site?",
+                        onMinimize = minimize,
+                    )
+                    PermissionContextRows(
+                        listOf(
+                            PermissionContextRowData(
+                                "Site",
+                                req.host,
+                            ),
+                            PermissionContextRowData(
+                                "Signed in",
+                                "You just signed in to ${req.host}. " +
+                                    "The agent now works with " +
+                                    "your signed-in account there.",
+                            ),
+                            PermissionContextRowData(
+                                "Current",
+                                current?.let {
+                                    "${it.mode.label} · " +
+                                        if (it.includeSubdomains) {
+                                            "subdomains allowed"
+                                        } else {
+                                            "this host only"
+                                        }
+                                } ?: "No site permission yet",
+                            ),
+                        ),
+                    )
+                }
+            } else {
+                SiteModeChoiceDialog(
+                    host = req.host,
+                    state = choiceState,
+                    confirmLabel = "Save",
+                    denyLabel = "Keep current",
+                    heading = "Permissions for ${req.host}",
+                    onConfirm = { session.resolveLoginOffer(it) },
+                    onDeny = { session.resolveLoginOffer(null) },
+                    onMinimize = minimize,
+                    contextText = "You just signed in to " +
+                        "${req.host}. The agent now works with " +
+                        "your signed-in account there.",
+                )
+            }
         }
     }
 
@@ -257,118 +381,77 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         ) { minimize ->
             if (denying) {
                 DenialReasonDialog(
+                    contextTitle = "Allow this script?",
                     onSend = { reason ->
                         session.resolveScriptApproval(false, reason)
                     },
                     onCancel = { denying = false },
+                    onMinimize = minimize,
                 )
-            } else AlertDialog(
-                onDismissRequest = { },
-                properties = AgentPromptDialogProperties,
-                title = {
-                    ApprovalDialogTitle("Allow this script?", minimize)
-                },
-                text = {
-                    Column(
-                        Modifier
-                            .heightIn(max = 520.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement =
-                            Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (req.detail.isNotBlank()) {
-                            Text(
-                                req.detail,
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                            )
-                        } else {
-                            Text(
-                                BrowserUiText.scriptDialogText(
-                                    req.explanation, req.reason,
-                                ),
-                            )
-                        }
-                        if (!req.verdictClean) {
-                            Text(
-                                "Warning: this script looks risky. " +
-                                    (req.reason
-                                        ?: "It could not be verified " +
-                                        "as safe.") +
-                                    " Run it only if you trust " +
-                                    "what it will do.",
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        } else {
-                            Text(
-                                "Checked independently — nothing " +
-                                    "looks harmful.",
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                            )
-                        }
-                        Row(
-                            Modifier.clickable {
-                                showDetails = !showDetails
-                            },
-                            verticalAlignment =
-                                Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "See technical details",
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        if (showDetails) {
-                            Text(
-                                req.code,
-                                fontFamily = FontFamily.Monospace,
-                                style =
-                                    MaterialTheme.typography.bodySmall,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(160.dp)
-                                    .verticalScroll(
-                                        rememberScrollState(),
-                                    ),
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            session.resolveScriptApproval(true)
-                        },
-                    ) {
-                        Text(
-                            if (req.verdictClean) {
+            } else {
+                PermissionDialogShell(
+                    footer = {
+                        PermissionDecisionButtons(
+                            denyLabel = "Skip this step",
+                            allowLabel = if (req.verdictClean) {
                                 "Run it"
                             } else {
                                 "Run it anyway"
                             },
+                            onDeny = { denying = true },
+                            onAllow = {
+                                session.resolveScriptApproval(true)
+                            },
+                        )
+                    },
+                ) {
+                    PermissionDialogHeader(
+                        title = "Allow this script?",
+                        onMinimize = minimize,
+                    )
+                    if (req.detail.isNotBlank()) {
+                        PermissionContextRows(
+                            parseApprovalDetail(req.detail),
+                        )
+                    } else {
+                        PermissionText(
+                            BrowserUiText.scriptDialogText(
+                                req.explanation,
+                                req.reason,
+                            ),
+                            PermissionTokens.bodySmall,
                         )
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { denying = true }) {
-                        Text("Skip this step")
+                    if (!req.verdictClean) {
+                        PermissionWarningBlock(
+                            "Warning: this script looks risky. " +
+                                (req.reason
+                                    ?: "It could not be verified " +
+                                    "as safe.") +
+                                " Run it only if you trust " +
+                                "what it will do.",
+                        )
+                    } else {
+                        PermissionText(
+                            "Checked independently — nothing " +
+                                "looks harmful.",
+                            PermissionTokens.bodySmall,
+                            color = PermissionTokens.muted,
+                        )
                     }
-                },
-            )
+                    TechnicalDetails(req.code, showDetails) {
+                        showDetails = !showDetails
+                    }
+                }
+            }
         }
     }
 
     pendingSensitive?.let { req ->
         var alwaysAsk by remember(req) { mutableStateOf(false) }
         var denying by remember(req) { mutableStateOf(false) }
+        val thisTurn =
+            req.presentation == ApprovalPresentation.THIS_TURN
         MinimizableApproval(
             id = "sensitive-${System.identityHashCode(req)}",
             state = minimizedState,
@@ -376,6 +459,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         ) { minimize ->
             if (denying) {
                 DenialReasonDialog(
+                    contextTitle = approvalTitle(req.presentation),
                     onSend = { reason ->
                         session.resolveSensitiveApproval(
                             false,
@@ -384,77 +468,77 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                         )
                     },
                     onCancel = { denying = false },
+                    onMinimize = minimize,
                 )
-            } else AlertDialog(
-                onDismissRequest = { },
-                properties = AgentPromptDialogProperties,
-                title = {
-                    ApprovalDialogTitle("Allow this step?", minimize)
-                },
-                text = {
-                    Column(
-                        verticalArrangement =
-                            Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            req.actionLabel,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (req.detail.isNotBlank()) {
-                            Text(
-                                req.detail,
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 300.dp)
-                                    .verticalScroll(
-                                        rememberScrollState(),
-                                    ),
-                            )
-                        }
-                        if (req.alwaysAskLabel != null) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        alwaysAsk = !alwaysAsk
-                                    },
-                                verticalAlignment =
-                                    Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = alwaysAsk,
-                                    onCheckedChange = {
-                                        alwaysAsk = it
-                                    },
+            } else {
+                PermissionDialogShell(
+                    footer = {
+                        PermissionDecisionButtons(
+                            denyLabel = if (thisTurn) {
+                                "Block this turn"
+                            } else {
+                                "Don't allow"
+                            },
+                            allowLabel = approvalAllowLabel(
+                                req.presentation,
+                                req.allowLabel,
+                            ),
+                            onDeny = { denying = true },
+                            onAllow = {
+                                session.resolveSensitiveApproval(
+                                    true,
+                                    alwaysAsk = alwaysAsk,
                                 )
-                                Text(
-                                    "Always ask for fields like this",
-                                    style = MaterialTheme.typography
-                                        .bodyMedium,
+                            },
+                        )
+                    },
+                ) {
+                    PermissionDialogHeader(
+                        title = approvalTitle(req.presentation),
+                        subtitle = req.host,
+                        onMinimize = minimize,
+                    )
+                    if (thisTurn &&
+                        req.thisTurnActions.isNotEmpty()
+                    ) {
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(
+                                    PermissionTokens.chipGap,
+                                ),
+                            verticalArrangement =
+                                Arrangement.spacedBy(
+                                    PermissionTokens.chipGap,
+                                ),
+                        ) {
+                            req.thisTurnActions.forEach { action ->
+                                ActionLevelChip(
+                                    action,
+                                    PermissionLevel.THIS_TURN,
                                 )
                             }
                         }
+                        PermissionColorLegend()
                     }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            session.resolveSensitiveApproval(
-                                true, alwaysAsk = alwaysAsk,
-                            )
-                        },
-                    ) { Text(req.allowLabel) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { denying = true }) {
-                        Text("Don't allow")
+                    PermissionText(
+                        req.actionLabel,
+                        PermissionTokens.heading,
+                    )
+                    if (req.detail.isNotBlank()) {
+                        PermissionContextRows(
+                            parseApprovalDetail(req.detail),
+                        )
                     }
-                },
-            )
+                    if (req.alwaysAskLabel != null) {
+                        PermissionCheckboxRow(
+                            title = "Always ask for fields like this",
+                            description = req.alwaysAskLabel,
+                            checked = alwaysAsk,
+                            onChange = { alwaysAsk = it },
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -464,83 +548,138 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         var includeSubdomains by remember(req) {
             mutableStateOf(draft.includeSubdomains)
         }
-        var sitesText by remember(req) { mutableStateOf(draft.sites.joinToString("\n")) }
+        var sitesText by remember(req) {
+            mutableStateOf(draft.sites.joinToString("\n"))
+        }
         var showDetails by remember(req) { mutableStateOf(false) }
-        val rawSites = sitesText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val invalidSites = if (allSites) emptyList() else UserScripts.invalidSites(rawSites)
+        val rawSites = sitesText.lines().map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val invalidSites = if (allSites) {
+            emptyList()
+        } else {
+            UserScripts.invalidSites(rawSites)
+        }
         val scopeValid = allSites ||
-            (invalidSites.isEmpty() && UserScripts.normalizeSites(rawSites).isNotEmpty())
+            (invalidSites.isEmpty() &&
+                UserScripts.normalizeSites(rawSites).isNotEmpty())
         var denying by remember(req) { mutableStateOf(false) }
         MinimizableApproval(
             id = "user-script-${System.identityHashCode(req)}",
             state = minimizedState,
             onMinimize = onOpenBrowser,
         ) { minimize ->
-        if (denying) {
-            DenialReasonDialog(
-                onSend = { reason -> session.resolveUserScriptApproval(null, reason) },
-                onCancel = { denying = false },
-            )
-        } else AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = {
-                ApprovalDialogTitle("Save this script?", minimize)
-            },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(draft.name, fontWeight = FontWeight.SemiBold)
-                        Text(draft.description, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (draft.params.isEmpty()) {
-                                "No parameters."
-                            } else {
-                                "Parameters: " + draft.params.joinToString(", ") { param ->
-                                    "${param.name} (${param.type}" +
-                                        (if (param.required) ", required" else "") + ")" +
-                                        (if (param.description.isNotBlank()) {
-                                            " — ${param.description}"
+            if (denying) {
+                DenialReasonDialog(
+                    contextTitle = "Save this script?",
+                    onSend = { reason ->
+                        session.resolveUserScriptApproval(null, reason)
+                    },
+                    onCancel = { denying = false },
+                    onMinimize = minimize,
+                )
+            } else {
+                PermissionDialogShell(
+                    footer = {
+                        PermissionDecisionButtons(
+                            denyLabel = "Don't save",
+                            allowLabel = "Save script",
+                            onDeny = { denying = true },
+                            onAllow = {
+                                session.resolveUserScriptApproval(
+                                    UserScriptApprovalDecision(
+                                        sites = if (allSites) {
+                                            emptyList()
                                         } else {
-                                            ""
-                                        })
-                                }
+                                            UserScripts
+                                                .normalizeSites(rawSites)
+                                        },
+                                        allSites = allSites,
+                                        includeSubdomains =
+                                            includeSubdomains,
+                                    ),
+                                )
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            allowEnabled = scopeValid,
                         )
-                        if (req.explanation.isNotBlank()) {
-                            Text(
-                                "Checker: " + req.explanation,
-                                style = MaterialTheme.typography.bodyMedium,
+                    },
+                ) {
+                    PermissionDialogHeader(
+                        title = "Save this script?",
+                        onMinimize = minimize,
+                    )
+                    PermissionContextRows(
+                        buildList {
+                            add(
+                                PermissionContextRowData(
+                                    "Action",
+                                    draft.name,
+                                ),
                             )
-                        }
-                        if (!req.verdictClean) {
-                            Text(
-                                "Warning: this script looks risky. " +
-                                    (req.reason
-                                        ?: "It could not be verified " +
-                                        "as safe.") +
-                                    " Save it only if you trust " +
-                                    "what it will do.",
-                                style =
-                                    MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Bold,
+                            if (draft.description.isNotBlank()) {
+                                add(
+                                    PermissionContextRowData(
+                                        "On",
+                                        draft.description,
+                                    ),
+                                )
+                            }
+                            add(
+                                PermissionContextRowData(
+                                    "If you allow",
+                                    if (draft.params.isEmpty()) {
+                                        "The script is saved with " +
+                                            "no parameters."
+                                    } else {
+                                        "Parameters: " +
+                                            draft.params.joinToString(
+                                                ", ",
+                                            ) { param ->
+                                                "${param.name} " +
+                                                    "(${param.type}" +
+                                                    if (param.required) {
+                                                        ", required"
+                                                    } else {
+                                                        ""
+                                                    } + ")" +
+                                                    if (
+                                                        param.description
+                                                            .isNotBlank()
+                                                    ) {
+                                                        " — " +
+                                                            param.description
+                                                    } else {
+                                                        ""
+                                                    }
+                                            }
+                                    },
+                                ),
                             )
-                        }
-                        Text(
-                            "After you save it, running it follows " +
-                                "each site's Scripts permission. " +
-                                "A new or changed script always " +
-                                "asks again. You can change or " +
-                                "delete it later in Browser " +
-                                "settings, under Saved scripts.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            add(
+                                PermissionContextRowData(
+                                    "Why asking",
+                                    "After you save it, running " +
+                                        "it follows each site's " +
+                                        "Scripts permission. A new " +
+                                        "or changed script always " +
+                                        "asks again.",
+                                ),
+                            )
+                        },
+                    )
+                    if (req.explanation.isNotBlank()) {
+                        PermissionText(
+                            "Checker: " + req.explanation,
+                            PermissionTokens.bodySmall,
+                        )
+                    }
+                    if (!req.verdictClean) {
+                        PermissionWarningBlock(
+                            "Warning: this script looks risky. " +
+                                (req.reason
+                                    ?: "It could not be verified " +
+                                    "as safe.") +
+                                " Save it only if you trust " +
+                                "what it will do.",
                         )
                     }
                     UserScriptScopeEditor(
@@ -554,179 +693,201 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                         },
                     )
                     if (!scopeValid) {
-                        Text(
+                        PermissionText(
                             if (invalidSites.isNotEmpty()) {
                                 "These are not site hosts: " +
                                     invalidSites.joinToString(", ") +
                                     ". Write hosts like youtube.com."
                             } else {
-                                "Add at least one site, or allow all sites."
+                                "Add at least one site, or " +
+                                    "allow all sites."
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                            PermissionTokens.bodySmall,
+                            color = PermissionTokens.red,
                         )
                     }
-                    Row(
-                        Modifier.clickable { showDetails = !showDetails },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "See technical details",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (showDetails) {
-                        Text(
-                            draft.code,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.fillMaxWidth()
-                                .height(160.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
+                    TechnicalDetails(draft.code, showDetails) {
+                        showDetails = !showDetails
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        session.resolveUserScriptApproval(
-                            UserScriptApprovalDecision(
-                                sites = if (allSites) emptyList()
-                                else UserScripts.normalizeSites(rawSites),
-                                allSites = allSites,
-                                includeSubdomains = includeSubdomains,
-                            ),
-                        )
-                    },
-                    enabled = scopeValid,
-                ) { Text("Save script") }
-            },
-            dismissButton = {
-                TextButton(onClick = { denying = true }) {
-                    Text("Don't save")
-                }
-            },
-        )
+            }
         }
     }
 
     passwordBoxes.values.firstOrNull { it.agentWaiting }
         ?.takeIf { !loginManualTyping }?.let { box ->
-            PasswordBoxDialog(
-                box = box,
-                session = session,
-                onOpenBrowser = onOpenBrowser,
-            )
+            MinimizableApproval(
+                id = "password-${box.tabId}-${box.kind}",
+                state = minimizedState,
+                onMinimize = onOpenBrowser,
+            ) { minimize ->
+                PasswordBoxDialog(
+                    box = box,
+                    session = session,
+                    onOpenBrowser = onOpenBrowser,
+                    onMinimize = minimize,
+                )
+            }
         }
 
     downloadFolderAsk?.let { ask ->
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = {
-                Text(
-                    if (ask.owner == DownloadOwner.AGENT) {
-                        "Where should agent downloads be saved?"
-                    } else "Where should your downloads be saved?",
-                )
-            },
-            text = {
-                Text("\"${ask.fileName}\" is ready to download.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        runCatching { downloadFolderLauncher.launch(null) }
-                            .onFailure {
+        MinimizableApproval(
+            id = "download-folder-${ask.fileName}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Cancel download",
+                        allowLabel = "Choose folder",
+                        onDeny = {
+                            session.resolveDownloadFolderAsk(null)
+                        },
+                        onAllow = {
+                            runCatching {
+                                downloadFolderLauncher.launch(null)
+                            }.onFailure {
                                 Toast.makeText(
                                     context,
                                     "Could not open the folder picker.",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
+                        },
+                    )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = if (ask.owner == DownloadOwner.AGENT) {
+                        "Where should agent downloads be saved?"
+                    } else {
+                        "Where should your downloads be saved?"
                     },
-                ) { Text("Choose folder") }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.resolveDownloadFolderAsk(null) }) {
-                    Text("Cancel download")
-                }
-            },
-        )
+                    onMinimize = minimize,
+                )
+                PermissionContextRows(
+                    listOf(
+                        PermissionContextRowData(
+                            "File",
+                            ask.fileName,
+                        ),
+                    ),
+                )
+            }
+        }
     }
 
     permissionAsk?.let { ask ->
-        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
+        val host = AddressInput.hostOf(ask.origin)
+            .ifBlank { ask.origin }
         val plainNames = ask.resources.map { resource ->
             when (resource) {
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                    "microphone"
                 PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ->
                     "protected media (DRM) for video playback"
-                PermissionRequest.RESOURCE_MIDI_SYSEX -> "MIDI devices"
+                PermissionRequest.RESOURCE_MIDI_SYSEX ->
+                    "MIDI devices"
                 else -> "device features"
             }
         }.distinct()
         fun allow(remember: Boolean) {
             val needed = ask.resources.mapNotNull { resource ->
                 when (resource) {
-                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                        Manifest.permission.CAMERA
                     PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
                         Manifest.permission.RECORD_AUDIO
                     else -> null
                 }
             }.distinct().toTypedArray()
             if (needed.isEmpty()) {
-                session.resolvePermissionAsk(remember = remember, allowed = true)
+                session.resolvePermissionAsk(
+                    remember = remember,
+                    allowed = true,
+                )
             } else {
                 pendingPermissionRemember = remember
                 pendingPermissionAsk = ask
-                runCatching { runtimePermissionLauncher.launch(needed) }
-                    .onFailure {
-                        pendingPermissionRemember = null
-                        session.resolvePermissionAsk(remember = remember, allowed = false)
-                    }
+                runCatching {
+                    runtimePermissionLauncher.launch(needed)
+                }.onFailure {
+                    pendingPermissionRemember = null
+                    session.resolvePermissionAsk(
+                        remember = remember,
+                        allowed = false,
+                    )
+                }
             }
         }
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Allow $host to use your ${plainNames.joinToString(" and ")}?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (ask.incognito) {
-                        Text(
-                            "Incognito: this choice is not saved.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        MinimizableApproval(
+            id = "device-permission-${ask.origin}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PermissionDecisionButtons(
+                            denyLabel = "Don't allow",
+                            allowLabel = "Allow once",
+                            onDeny = {
+                                session.resolvePermissionAsk(
+                                    remember = false,
+                                    allowed = false,
+                                )
+                            },
+                            onAllow = { allow(remember = false) },
                         )
+                        if (!ask.incognito) {
+                            PermissionPillButton(
+                                label = "Always allow",
+                                onClick = { allow(remember = true) },
+                                modifier = Modifier.fillMaxWidth(),
+                                filled = false,
+                                danger = false,
+                            )
+                        }
                     }
-                    Button(
-                        onClick = { allow(remember = false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Allow once") }
-                    if (!ask.incognito) {
-                        Button(
-                            onClick = { allow(remember = true) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow") }
-                    }
-                    TextButton(
-                        onClick = {
-                            session.resolvePermissionAsk(remember = false, allowed = false)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Don't allow") }
-                }
-            },
-            confirmButton = {},
-        )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = "Allow $host to use your " +
+                        plainNames.joinToString(" and ") + "?",
+                    onMinimize = minimize,
+                )
+                PermissionContextRows(
+                    buildList {
+                        add(PermissionContextRowData("Site", host))
+                        add(
+                            PermissionContextRowData(
+                                "Action",
+                                "Use your " +
+                                    plainNames.joinToString(" and "),
+                            ),
+                        )
+                        if (ask.incognito) {
+                            add(
+                                PermissionContextRowData(
+                                    "Why asking",
+                                    "Incognito: this choice " +
+                                        "is not saved.",
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     geolocationAsk?.let { ask ->
-        val host = AddressInput.hostOf(ask.origin).ifBlank { ask.origin }
+        val host = AddressInput.hostOf(ask.origin)
+            .ifBlank { ask.origin }
         fun allow(remember: Boolean) {
             pendingGeolocationRemember = remember
             pendingGeolocationAsk = ask
@@ -739,169 +900,274 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 )
             }.onFailure {
                 pendingGeolocationRemember = null
-                session.resolveGeolocationAsk(remember = remember, allowed = false)
+                session.resolveGeolocationAsk(
+                    remember = remember,
+                    allowed = false,
+                )
             }
         }
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Allow $host to see your location?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (ask.incognito) {
-                        Text(
-                            "Incognito: this choice is not saved.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        MinimizableApproval(
+            id = "geolocation-${ask.origin}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PermissionDecisionButtons(
+                            denyLabel = "Don't allow",
+                            allowLabel = "Allow once",
+                            onDeny = {
+                                session.resolveGeolocationAsk(
+                                    remember = false,
+                                    allowed = false,
+                                )
+                            },
+                            onAllow = { allow(remember = false) },
                         )
+                        if (!ask.incognito) {
+                            PermissionPillButton(
+                                label = "Always allow",
+                                onClick = { allow(remember = true) },
+                                modifier = Modifier.fillMaxWidth(),
+                                filled = false,
+                                danger = false,
+                            )
+                        }
                     }
-                    Button(
-                        onClick = { allow(remember = false) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Allow once") }
-                    if (!ask.incognito) {
-                        Button(
-                            onClick = { allow(remember = true) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("Always allow") }
-                    }
-                    TextButton(
-                        onClick = {
-                            session.resolveGeolocationAsk(remember = false, allowed = false)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Don't allow") }
-                }
-            },
-            confirmButton = {},
-        )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = "Allow $host to see your location?",
+                    onMinimize = minimize,
+                )
+                PermissionContextRows(
+                    buildList {
+                        add(PermissionContextRowData("Site", host))
+                        add(
+                            PermissionContextRowData(
+                                "Action",
+                                "See your location",
+                            ),
+                        )
+                        if (ask.incognito) {
+                            add(
+                                PermissionContextRowData(
+                                    "Why asking",
+                                    "Incognito: this choice " +
+                                        "is not saved.",
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     jsDialogAsk?.let { ask ->
-        var promptValue by remember(ask) { mutableStateOf(ask.defaultValue ?: "") }
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = {
-                Text(
-                    when {
-                        ask.kind == "beforeunload" -> "Leave this page?"
-                        ask.host.isNotBlank() -> "Message from ${ask.host}"
-                        else -> "Message from the page"
-                    },
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (ask.host.isNotBlank()) {
-                        Text(
-                            "Site: ${ask.host}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        ask.message.ifBlank {
-                            if (ask.kind == "beforeunload") {
-                                "Changes you made may not be saved."
-                            } else {
-                                ""
-                            }
-                        },
-                    )
-                    if (ask.kind == "prompt") {
-                        OutlinedTextField(
-                            value = promptValue,
-                            onValueChange = { promptValue = it },
-                            singleLine = true,
+        var promptValue by remember(ask) {
+            mutableStateOf(ask.defaultValue ?: "")
+        }
+        MinimizableApproval(
+            id = "js-dialog-${System.identityHashCode(ask)}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    if (ask.kind == "alert") {
+                        PermissionPillButton(
+                            label = "OK",
+                            onClick = {
+                                session.resolveJsDialog(true)
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        session.resolveJsDialog(
-                            true,
-                            if (ask.kind == "prompt") promptValue else null,
+                    } else {
+                        PermissionDecisionButtons(
+                            denyLabel = if (
+                                ask.kind == "beforeunload"
+                            ) {
+                                "Stay"
+                            } else {
+                                "Cancel"
+                            },
+                            allowLabel = if (
+                                ask.kind == "beforeunload"
+                            ) {
+                                "Leave"
+                            } else {
+                                "OK"
+                            },
+                            onDeny = {
+                                session.resolveJsDialog(false)
+                            },
+                            onAllow = {
+                                session.resolveJsDialog(
+                                    true,
+                                    if (ask.kind == "prompt") {
+                                        promptValue
+                                    } else {
+                                        null
+                                    },
+                                )
+                            },
+                            denyDanger = false,
                         )
-                    },
-                ) {
-                    Text(if (ask.kind == "beforeunload") "Leave" else "OK")
-                }
-            },
-            dismissButton = {
-                if (ask.kind != "alert") {
-                    TextButton(onClick = { session.resolveJsDialog(false) }) {
-                        Text(if (ask.kind == "beforeunload") "Stay" else "Cancel")
                     }
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = when {
+                        ask.kind == "beforeunload" ->
+                            "Leave this page?"
+                        ask.host.isNotBlank() ->
+                            "Message from ${ask.host}"
+                        else -> "Message from the page"
+                    },
+                    onMinimize = minimize,
+                )
+                if (ask.host.isNotBlank()) {
+                    PermissionContextRows(
+                        listOf(
+                            PermissionContextRowData(
+                                "Site",
+                                ask.host,
+                            ),
+                        ),
+                    )
                 }
-            },
-        )
+                PermissionText(
+                    ask.message.ifBlank {
+                        if (ask.kind == "beforeunload") {
+                            "Changes you made may not be saved."
+                        } else {
+                            ""
+                        }
+                    },
+                    PermissionTokens.body,
+                )
+                if (ask.kind == "prompt") {
+                    PermissionTextField(
+                        value = promptValue,
+                        onValueChange = { promptValue = it },
+                        label = "Answer",
+                        singleLine = true,
+                    )
+                }
+            }
+        }
     }
 
     safeBrowsingAsk?.let { ask ->
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("This page was reported as unsafe") },
-            text = {
-                Text(SafeBrowsingText.warningText(ask.url, ask.threatType))
-            },
-            confirmButton = {
-                Button(onClick = { session.resolveSafeBrowsingAsk(false) }) {
-                    Text("Go back")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.resolveSafeBrowsingAsk(true) }) {
-                    Text("Continue anyway")
-                }
-            },
-        )
+        MinimizableApproval(
+            id = "safe-browsing-${ask.url}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Continue anyway",
+                        allowLabel = "Go back",
+                        onDeny = {
+                            session.resolveSafeBrowsingAsk(true)
+                        },
+                        onAllow = {
+                            session.resolveSafeBrowsingAsk(false)
+                        },
+                    )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = "This page was reported as unsafe",
+                    onMinimize = minimize,
+                )
+                PermissionWarningBlock(
+                    SafeBrowsingText.warningText(
+                        ask.url,
+                        ask.threatType,
+                    ),
+                )
+            }
+        }
     }
 
     downloadWarningAsk?.let { ask ->
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Download ${ask.fileName}?") },
-            text = { Text(ask.warning) },
-            confirmButton = {
-                Button(onClick = { session.resolveDownloadWarning(true) }) {
-                    Text("Download anyway")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.resolveDownloadWarning(false) }) {
-                    Text("Cancel")
-                }
-            },
-        )
+        MinimizableApproval(
+            id = "download-warning-${ask.fileName}",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Cancel",
+                        allowLabel = "Download anyway",
+                        onDeny = {
+                            session.resolveDownloadWarning(false)
+                        },
+                        onAllow = {
+                            session.resolveDownloadWarning(true)
+                        },
+                    )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = "Download ${ask.fileName}?",
+                    onMinimize = minimize,
+                )
+                PermissionWarningBlock(ask.warning)
+            }
+        }
     }
 
     externalLink?.let { link ->
-        AlertDialog(
-            onDismissRequest = { },
-            properties = AgentPromptDialogProperties,
-            title = { Text("Open in another app?") },
-            text = { Text(link, maxLines = 3) },
-            confirmButton = {
-                Button(onClick = {
-                    session.clearExternalLink()
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-                    }.onFailure {
-                        Toast.makeText(
-                            context, "No app found to open that link.", Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                }) { Text("Open") }
-            },
-            dismissButton = {
-                TextButton(onClick = { session.clearExternalLink() }) { Text("Cancel") }
-            },
-        )
+        MinimizableApproval(
+            id = "external-link-$link",
+            state = minimizedState,
+            onMinimize = onOpenBrowser,
+        ) { minimize ->
+            PermissionDialogShell(
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Cancel",
+                        allowLabel = "Open",
+                        onDeny = { session.clearExternalLink() },
+                        onAllow = {
+                            session.clearExternalLink()
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse(link),
+                                    ),
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    "No app found to open that link.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        denyDanger = false,
+                    )
+                },
+            ) {
+                PermissionDialogHeader(
+                    title = "Open in another app?",
+                    onMinimize = minimize,
+                )
+                PermissionContextRows(
+                    listOf(
+                        PermissionContextRowData("On", link),
+                    ),
+                )
+            }
+        }
     }
 }

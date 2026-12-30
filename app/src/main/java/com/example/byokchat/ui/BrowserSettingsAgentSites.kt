@@ -9,33 +9,27 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.ScriptScopeLevel
+import com.example.byokchat.browser.SiteMode
 import com.example.byokchat.browser.deleteFieldFillingRule
 import com.example.byokchat.browser.revokeSitePermissionProfile
 import com.example.byokchat.browser.saveFieldFillingRule
@@ -44,27 +38,6 @@ import com.example.byokchat.browser.updateSitePermissionProfile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-@Composable
-internal fun PermissionWhiteCard(
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, PermissionBorder),
-    ) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            content()
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -78,13 +51,13 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
 ) {
     var settingsPage by settingsPageState
     var draft by draftState
-    BrowserSettingsCard {
+    PermissionSettingsCard {
         BrowserSettingsHierarchy.agentPermissionPages
             .forEachIndexed { index, page ->
-                if (index > 0) SettingsRowDivider()
-                SettingsRow(
-                    page.title,
-                    when (page) {
+                if (index > 0) PermissionDivider()
+                PermissionNavRow(
+                    title = page.title,
+                    value = when (page) {
                         BrowserSettingsPage.AGENT_SITES ->
                             "$siteProfileCount"
                         BrowserSettingsPage.AGENT_FIELD_RULES ->
@@ -97,15 +70,14 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
                             }
                         else -> ""
                     },
-                ) { settingsPage = page }
+                    onClick = { settingsPage = page },
+                )
             }
     }
-    PermissionWhiteCard {
-        Text(
+    PermissionSettingsCard {
+        PermissionText(
             "New site permission lasts",
-            color = PermissionInk,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
+            PermissionTokens.heading,
         )
         DurationPills(
             selectedDays = draft.sitePermissionDurationDays,
@@ -116,17 +88,21 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
                 saveSettings(draft)
             },
         )
-        Text(
+        PermissionText(
             "Balanced is selected for each new site. This " +
                 "duration applies to new sites only. Sites " +
                 "you already allowed keep their own expiry; " +
                 "change a site's own duration in Sites and " +
                 "permissions.",
-            color = PermissionMuted,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+            PermissionTokens.bodySmall,
+            color = PermissionTokens.muted,
         )
         PermissionGreyNotes(SitePermissionShortNotes)
+        PermissionText(
+            "Which rule wins",
+            PermissionTokens.heading,
+        )
+        PermissionGreyNotes(AgentAccessPriorityNotes)
     }
 }
 
@@ -142,13 +118,12 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
     }
     var openHost by remember { mutableStateOf<String?>(null) }
     if (profiles.isEmpty()) {
-        PermissionWhiteCard {
-            Text(
+        PermissionSettingsCard {
+            PermissionText(
                 "No sites yet. When the agent first opens a " +
                     "site, you choose its mode there.",
-                color = PermissionMuted,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
+                PermissionTokens.bodySmall,
+                color = PermissionTokens.muted,
             )
         }
     }
@@ -161,36 +136,36 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
             initialIncludeSubdomains = profile.includeSubdomains,
             initialDurationDays = profile.durationDays,
         )
-        PermissionWhiteCard {
+        PermissionSettingsCard {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
+                PermissionText(
                     profile.host,
+                    PermissionTokens.heading,
                     Modifier.weight(1f),
-                    color = PermissionInk,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(
+                        PermissionTokens.pillRadius,
+                    ),
                     color = siteModeCardColor(profile.mode),
                     border = BorderStroke(
                         1.dp,
                         siteModeBorderColor(profile.mode),
                     ),
                 ) {
-                    Text(
+                    PermissionText(
                         profile.mode.label,
+                        PermissionTokens.caption,
                         Modifier.padding(
-                            horizontal = 10.dp,
-                            vertical = 4.dp,
+                            horizontal = 8.dp,
+                            vertical = 3.dp,
                         ),
-                        color = PermissionInk,
-                        fontSize = 12.sp,
+                        color = PermissionTokens.ink,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
@@ -201,68 +176,69 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
                     },
                     contentPadding = PaddingValues(horizontal = 6.dp),
                 ) {
-                    Text(
+                    PermissionText(
                         if (open) "Close" else "Edit",
-                        color = PermissionTeal,
+                        PermissionTokens.bodySmall,
+                        color = PermissionTokens.teal,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
             if (!open) {
-                ActionLevelChips(profile.levels)
+                ActionLevelChips(
+                    profile.levels,
+                    mode = if (profile.mode == SiteMode.CUSTOM) {
+                        choiceState.baseMode
+                    } else {
+                        profile.mode
+                    },
+                )
                 PermissionColorLegend()
                 Column(
-                    verticalArrangement =
-                        Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text(
-                        "Mode: ${profile.mode.label}",
-                        color = PermissionInk,
-                        fontSize = 13.sp,
+                    PermissionText(
+                        "Mode: ${profile.mode.label}" +
+                            if (profile.mode == SiteMode.CUSTOM) {
+                                " (based on " +
+                                    "${choiceState.baseMode.label})"
+                            } else {
+                                ""
+                            },
+                        PermissionTokens.bodySmall,
                     )
-                    Text(
+                    PermissionText(
                         if (profile.includeSubdomains) {
                             "Subdomains allowed"
                         } else {
-                            "This host only"
+                            "Subdomains not allowed"
                         },
-                        color = PermissionInk,
-                        fontSize = 13.sp,
+                        PermissionTokens.bodySmall,
                     )
-                    Text(
+                    PermissionText(
                         "This site lasts " +
                             "${profile.durationDays} days",
-                        color = PermissionInk,
-                        fontSize = 13.sp,
+                        PermissionTokens.bodySmall,
                     )
-                    Text(
+                    PermissionText(
                         "Expires " + SimpleDateFormat(
-                            "d MMM yyyy", Locale.US,
+                            "d MMM yyyy",
+                            Locale.US,
                         ).format(Date(profile.expiresAt)),
-                        color = PermissionMuted,
-                        fontSize = 13.sp,
+                        PermissionTokens.bodySmall,
+                        color = PermissionTokens.muted,
                     )
                 }
-                OutlinedButton(
+                PermissionPillButton(
+                    label = "Revoke",
                     onClick = {
                         session.revokeSitePermissionProfile(
                             profile.host,
                         )
                         libraryTick++
                     },
-                    modifier = Modifier.heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.5.dp, PermissionRed),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = PermissionRed,
-                        containerColor = Color.White,
-                    ),
-                ) {
-                    Text(
-                        "Revoke",
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                    filled = false,
+                )
             } else {
                 if (choiceState.modifying) {
                     SitePermissionModifyContent(
@@ -287,7 +263,9 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
                         selectedMode = choiceState.selectedMode,
                         customLevels = choiceState.customLevels,
                         onSelect = { choiceState.selectMode(it) },
+                        baseMode = choiceState.baseMode,
                     )
+                    CustomModeCaption(choiceState)
                     PermissionColorLegend()
                     Text(
                         "click here to modify",
@@ -296,68 +274,32 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
                             .clickable {
                                 choiceState.modifying = true
                             }
-                            .padding(vertical = 4.dp),
-                        color = PermissionTeal,
-                        fontSize = 14.sp,
+                            .padding(vertical = 2.dp),
+                        style = PermissionTokens.bodySmall,
+                        color = PermissionTokens.teal,
                         fontWeight = FontWeight.SemiBold,
                         textDecoration = TextDecoration.Underline,
                     )
                 }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement =
-                        Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            session.revokeSitePermissionProfile(
-                                profile.host,
-                            )
-                            libraryTick++
-                            openHost = null
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.5.dp, PermissionRed),
-                        colors =
-                            ButtonDefaults.outlinedButtonColors(
-                                contentColor = PermissionRed,
-                                containerColor = Color.White,
-                            ),
-                    ) {
-                        Text(
-                            "Revoke",
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
+                PermissionDecisionButtons(
+                    denyLabel = "Revoke",
+                    allowLabel = "Save",
+                    onDeny = {
+                        session.revokeSitePermissionProfile(
+                            profile.host,
                         )
-                    }
-                    Button(
-                        onClick = {
-                            session.updateSitePermissionProfile(
-                                profile.host,
-                                choiceState.toChoice(),
-                            )
-                            libraryTick++
-                            openHost = null
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = PermissionTeal,
-                            contentColor = Color.White,
-                        ),
-                    ) {
-                        Text(
-                            "Save",
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
+                        libraryTick++
+                        openHost = null
+                    },
+                    onAllow = {
+                        session.updateSitePermissionProfile(
+                            profile.host,
+                            choiceState.toChoice(),
                         )
-                    }
-                }
+                        libraryTick++
+                        openHost = null
+                    },
+                )
             }
         }
     }
@@ -375,12 +317,10 @@ internal fun ColumnScope.BrowserAgentFieldRulesSettingsPage(
         onAdd = { label, action ->
             session.saveFieldFillingRule(
                 com.example.byokchat.browser.FieldFillingRule(
-                    id = java.util.UUID.randomUUID()
-                        .toString(),
+                    id = java.util.UUID.randomUUID().toString(),
                     label = label,
                     action = action,
-                    createdAt = System
-                        .currentTimeMillis(),
+                    createdAt = System.currentTimeMillis(),
                 ),
             )
             libraryTick++
@@ -398,11 +338,12 @@ internal fun ColumnScope.BrowserAgentDownloadsSettingsPage(
     chooseDownloadFolder: (DownloadOwner) -> Unit,
     agentSettingsFolder: com.example.byokchat.browser.DownloadFolder?,
 ) {
-    BrowserSettingsCard {
-        DownloadFolderSettingsRow(
+    PermissionSettingsCard {
+        PermissionNavRow(
             title = "Save agent downloads to",
-            folderPath = agentSettingsFolder?.relativePath,
-            onChooseFolder = {
+            value = agentSettingsFolder?.relativePath
+                ?: "Not chosen yet",
+            onClick = {
                 chooseDownloadFolder(DownloadOwner.AGENT)
             },
         )
@@ -419,29 +360,37 @@ internal fun ColumnScope.BrowserSavedScriptsSettingsPage(
 ) {
     var showUserScriptsSheet by showUserScriptsSheetState
     var draft by draftState
-    BrowserSettingsCard {
-        SettingsRow(
-            when {
+    PermissionSettingsCard {
+        PermissionNavRow(
+            title = when {
                 savedScriptCount == 0 -> "No saved scripts yet"
                 savedScriptCount == 1 -> "1 saved script"
                 else -> "$savedScriptCount saved scripts"
             },
-            "Open",
-        ) { showUserScriptsSheet = true }
-        BrowserSettingsFootnote(
+            value = "Open",
+            onClick = { showUserScriptsSheet = true },
+        )
+        PermissionText(
             "Approval covers the exact code, sites and " +
                 "parameters. Tap a script to modify, " +
                 "revoke or reapprove it.",
+            PermissionTokens.caption,
         )
     }
-    SectionTitle("AI written script scope")
-    BrowserSettingsCard {
+    PermissionSettingsCard {
+        PermissionText(
+            "AI written script scope",
+            PermissionTokens.heading,
+        )
         ScriptScopeLevel.entries.forEachIndexed { index, level ->
-            if (index > 0) SettingsRowDivider()
-            BrowserChoiceRow(
-                level.label,
+            if (index > 0) PermissionDivider()
+            PermissionChoiceRow(
+                title = level.label,
                 selected = draft.scriptScope == level,
-            ) { saveSettings(draft.copy(scriptScope = level)) }
+                onClick = {
+                    saveSettings(draft.copy(scriptScope = level))
+                },
+            )
         }
     }
 }

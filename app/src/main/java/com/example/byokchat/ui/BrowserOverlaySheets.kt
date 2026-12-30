@@ -173,20 +173,15 @@ internal fun BoxScope.BrowserStopConfirmDialog(
     val activeSubs by activeSubsState
     var showStopConfirm by showStopConfirmState
         if (showStopConfirm) {
-            AlertDialog(
-                onDismissRequest = { showStopConfirm = false },
-                text = {
-                    Text(
-                        if (agentStatusMode == AgentStatusMode.WORKING_WEB) {
-                            "Stop the browsing task? The page stays open."
-                        } else {
-                            "Stop the agent? It is not using the browser right now."
-                        },
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
+            PermissionDialogShell(
+                dismissible = true,
+                onDismiss = { showStopConfirm = false },
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Keep going",
+                        allowLabel = "Stop",
+                        onDeny = { showStopConfirm = false },
+                        onAllow = {
                             showStopConfirm = false
                             if (agentStatusMode == AgentStatusMode.WORKING_WEB) {
                                 session.stop()
@@ -217,16 +212,33 @@ internal fun BoxScope.BrowserStopConfirmDialog(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                    ) { Text("Stop") }
+                        allowDanger = true,
+                        denyDanger = false,
+                    )
                 },
-                dismissButton = {
-                    TextButton(onClick = { showStopConfirm = false }) { Text("Keep going") }
-                },
-            )
+            ) {
+                PermissionDialogHeader(
+                    title = if (
+                        agentStatusMode ==
+                        AgentStatusMode.WORKING_WEB
+                    ) {
+                        "Stop the browsing task?"
+                    } else {
+                        "Stop the agent?"
+                    },
+                )
+                PermissionText(
+                    if (
+                        agentStatusMode ==
+                        AgentStatusMode.WORKING_WEB
+                    ) {
+                        "The page stays open."
+                    } else {
+                        "It is not using the browser right now."
+                    },
+                    PermissionTokens.bodySmall,
+                )
+            }
         }
 }
 
@@ -255,29 +267,15 @@ internal fun BoxScope.BrowserHandbackDialog(
             val recipientName = pause?.agentName
                 ?: session.liveBrowserTask.value?.agentName
                 ?: "the agent"
-            AlertDialog(
-                onDismissRequest = { showHandback = false },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Hand back to $recipientName?")
-                        OutlinedTextField(
-                            value = handbackNote,
-                            onValueChange = { handbackNote = it },
-                            placeholder = {
-                                Text(
-                                    "Tell $recipientName what to do " +
-                                        "(optional) — for example, " +
-                                        "what got in the way",
-                                )
-                            },
-                            minLines = 2,
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = {
+            PermissionDialogShell(
+                dismissible = true,
+                onDismiss = { showHandback = false },
+                footer = {
+                    PermissionDecisionButtons(
+                        denyLabel = "Cancel",
+                        allowLabel = "Hand back",
+                        onDeny = { showHandback = false },
+                        onAllow = {
                         val note = handbackNote.trim()
                         val pauseAtSend = pause
                         showHandback = false
@@ -314,12 +312,24 @@ internal fun BoxScope.BrowserHandbackDialog(
                                 }
                             }
                         }
-                    }) { Text("Hand back") }
+                        },
+                        denyDanger = false,
+                    )
                 },
-                dismissButton = {
-                    TextButton(onClick = { showHandback = false }) { Text("Cancel") }
-                },
-            )
+            ) {
+                PermissionDialogHeader(
+                    title = "Hand back to $recipientName?",
+                )
+                PermissionTextField(
+                    value = handbackNote,
+                    onValueChange = { handbackNote = it },
+                    label = "Note (optional)",
+                    placeholder = "Tell $recipientName what " +
+                        "to do — for example, what got in " +
+                        "the way",
+                    minLines = 2,
+                )
+            }
         }
 }
 
@@ -330,45 +340,55 @@ internal fun BoxScope.BrowserLiveTabTakeawayDialog(
 ) {
     val ask by session.liveTabTakeawayAsk.collectAsState()
     ask?.let { current ->
-        AlertDialog(
-            onDismissRequest = {
+        PermissionDialogShell(
+            dismissible = true,
+            onDismiss = {
                 session.answerLiveTabTakeaway(false)
                 onKeepTask()
             },
-            title = { Text("Stop current task?") },
-            text = {
-                Text(
-                    "${current.agentName} is using this tab for session " +
-                        BrowserUiText.sessionTurnLabel(
-                            current.sessionTitle, current.turnNo,
-                        ) +
-                        ". " +
+            footer = {
+                PermissionDecisionButtons(
+                    denyLabel = "Keep task",
+                    allowLabel = "Stop task",
+                    onDeny = {
+                        session.answerLiveTabTakeaway(false)
+                        onKeepTask()
+                    },
+                    onAllow = {
+                        session.answerLiveTabTakeaway(true)
+                    },
+                    allowDanger = true,
+                    denyDanger = false,
+                )
+            },
+        ) {
+            PermissionDialogHeader(title = "Stop current task?")
+            PermissionContextRows(
+                listOf(
+                    PermissionContextRowData(
+                        "Agent task",
+                        "${current.agentName} is using this " +
+                            "tab for session " +
+                            BrowserUiText.sessionTurnLabel(
+                                current.sessionTitle,
+                                current.turnNo,
+                            ),
+                    ),
+                    PermissionContextRowData(
+                        "If you allow",
                         if (current.kind ==
                             LiveTabTakeawayKind.CLOSE_TAB
                         ) {
-                            "Closing this tab will stop that task."
-                        } else {
-                            "Changing this tab's mode will stop " +
+                            "Closing this tab will stop " +
                                 "that task."
+                        } else {
+                            "Changing this tab's mode will " +
+                                "stop that task."
                         },
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { session.answerLiveTabTakeaway(true) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
                     ),
-                ) { Text("Stop task") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    session.answerLiveTabTakeaway(false)
-                    onKeepTask()
-                }) { Text("Keep task") }
-            },
-        )
+                ),
+            )
+        }
     }
 }
 

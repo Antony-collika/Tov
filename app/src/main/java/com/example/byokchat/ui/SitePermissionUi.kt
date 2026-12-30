@@ -3,148 +3,85 @@ package com.example.byokchat.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.PermissionLevel
 import com.example.byokchat.browser.SiteAction
 import com.example.byokchat.browser.SiteMode
 import com.example.byokchat.browser.SiteModeChoice
 import com.example.byokchat.browser.SiteModeTable
 import com.example.byokchat.browser.SitePermissionProfiles
-import kotlin.math.roundToInt
 
-internal val PermissionInk = Color(0xFF111827)
-internal val PermissionMuted = Color(0xFF4B5563)
-internal val PermissionTeal = Color(0xFF0F766E)
-internal val PermissionBorder = Color(0xFFD1D5DB)
-internal val PermissionGreyBlock = Color(0xFFF3F4F6)
-internal val PermissionSubdomainBlock = Color(0xFFEDF3F5)
-internal val PermissionRed = Color(0xFFB91C1C)
-
-fun permissionLevelColor(level: PermissionLevel): Color =
-    when (level) {
-        PermissionLevel.THIS_SITE -> Color(0xFF16A34A)
-        PermissionLevel.THIS_TURN -> Color(0xFF2563EB)
-        PermissionLevel.ONCE -> Color(0xFFD97706)
-        PermissionLevel.BLOCK -> Color(0xFFDC2626)
-    }
-
-internal fun permissionLevelTextColor(level: PermissionLevel): Color =
-    when (level) {
-        PermissionLevel.THIS_SITE -> Color(0xFF166534)
-        PermissionLevel.THIS_TURN -> Color(0xFF1D4ED8)
-        PermissionLevel.ONCE -> Color(0xFF92400E)
-        PermissionLevel.BLOCK -> Color(0xFFB91C1C)
-    }
-
-internal fun permissionLevelChipColor(level: PermissionLevel): Color =
-    when (level) {
-        PermissionLevel.THIS_SITE -> Color(0xFFDCFCE7)
-        PermissionLevel.THIS_TURN -> Color(0xFFDBEAFE)
-        PermissionLevel.ONCE -> Color(0xFFFEF3C7)
-        PermissionLevel.BLOCK -> Color(0xFFFEE2E2)
-    }
-
-internal fun siteModeBorderColor(mode: SiteMode): Color =
-    when (mode) {
-        SiteMode.RELAXED -> Color(0xFFC2410C)
-        SiteMode.BALANCED -> PermissionTeal
-        SiteMode.STRICT -> Color(0xFF7C3AED)
-        SiteMode.CUSTOM -> PermissionTeal
-    }
-
-internal fun siteModeCardColor(mode: SiteMode): Color =
-    when (mode) {
-        SiteMode.RELAXED -> Color(0xFFFFF7E6)
-        SiteMode.BALANCED -> Color(0xFFE6F4F1)
-        SiteMode.STRICT -> Color(0xFFF1EAFE)
-        SiteMode.CUSTOM -> Color(0xFFE6F4F1)
-    }
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ActionLevelChip(
     action: SiteAction,
     level: PermissionLevel,
+    muted: Boolean = false,
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = permissionLevelChipColor(level),
-    ) {
-        Text(
-            action.label,
-            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            color = permissionLevelTextColor(level),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
+    PermissionChip(
+        label = action.label,
+        background = permissionLevelChipColor(level),
+        textColor = permissionLevelTextColor(level),
+        muted = muted,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ActionLevelChips(
     levels: Map<SiteAction, PermissionLevel>,
+    mode: SiteMode = SiteMode.BALANCED,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Column(
+        verticalArrangement = Arrangement.spacedBy(
+            PermissionTokens.chipGap,
+        ),
     ) {
-        SiteAction.entries.forEach { action ->
-            ActionLevelChip(action, levels.getValue(action))
+        modeChipRows(mode).forEach { row ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(
+                    PermissionTokens.chipGap,
+                ),
+                verticalArrangement = Arrangement.spacedBy(
+                    PermissionTokens.chipGap,
+                ),
+            ) {
+                row.forEach { action ->
+                    ActionLevelChip(action, levels.getValue(action))
+                }
+            }
         }
     }
 }
@@ -155,61 +92,104 @@ fun SiteModeCards(
     selectedMode: SiteMode,
     customLevels: Map<SiteAction, PermissionLevel>?,
     onSelect: (SiteMode) -> Unit,
+    baseMode: SiteMode = SiteMode.BALANCED,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(
-            SiteMode.RELAXED,
-            SiteMode.BALANCED,
-            SiteMode.STRICT,
-        ).forEach { mode ->
-            val customHere = selectedMode == SiteMode.CUSTOM &&
-                customLevels != null &&
-                mode == SiteMode.BALANCED
-            val selected = selectedMode == mode || customHere
-            val shownMode = if (customHere) SiteMode.CUSTOM else mode
-            val levels = if (customHere) {
-                SiteModeTable.complete(customLevels)
+    val modes = buildList {
+        add(SiteMode.RELAXED)
+        add(SiteMode.BALANCED)
+        add(SiteMode.STRICT)
+        if (selectedMode == SiteMode.CUSTOM || customLevels != null) {
+            add(SiteMode.CUSTOM)
+        }
+    }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        modes.forEach { mode ->
+            val selected = selectedMode == mode
+            val levels = if (mode == SiteMode.CUSTOM) {
+                SiteModeTable.complete(customLevels.orEmpty())
             } else {
                 SiteModeTable.levels(mode)
             }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (selected) 1f else 0.55f)
                     .clickable { onSelect(mode) },
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(
+                    PermissionTokens.cardRadius,
+                ),
                 color = if (selected) {
-                    siteModeCardColor(shownMode)
+                    siteModeCardColor(mode)
                 } else {
-                    Color.White
+                    PermissionTokens.unselectedCard
                 },
                 border = BorderStroke(
                     if (selected) 2.dp else 1.dp,
                     if (selected) {
-                        siteModeBorderColor(shownMode)
+                        siteModeBorderColor(mode)
                     } else {
-                        PermissionBorder
+                        PermissionTokens.border
                     },
                 ),
+                shadowElevation = if (selected) 3.dp else 0.dp,
             ) {
-                FlowRow(
-                    Modifier.padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                Column(
+                    Modifier.padding(
+                        horizontal = 10.dp,
+                        vertical = 8.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(
+                        PermissionTokens.chipGap,
+                    ),
                 ) {
-                    Text(
-                        shownMode.label,
-                        Modifier.padding(end = 4.dp, top = 2.dp),
-                        color = PermissionInk,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                    SiteAction.entries.forEach { action ->
-                        ActionLevelChip(
-                            action,
-                            levels.getValue(action),
-                        )
+                    modeChipRows(
+                        if (mode == SiteMode.CUSTOM) {
+                            baseMode
+                        } else {
+                            mode
+                        },
+                    ).forEachIndexed { rowIndex, row ->
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(
+                                    PermissionTokens.chipGap,
+                                ),
+                            verticalArrangement =
+                                Arrangement.spacedBy(
+                                    PermissionTokens.chipGap,
+                                ),
+                        ) {
+                            if (rowIndex == 0) {
+                                PermissionText(
+                                    mode.label,
+                                    PermissionTokens.modeName,
+                                    Modifier
+                                        .widthIn(min = 62.dp)
+                                        .padding(end = 2.dp)
+                                        .align(Alignment.CenterVertically),
+                                    color = if (selected) {
+                                        PermissionTokens.ink
+                                    } else {
+                                        PermissionTokens.faint
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                            row.forEach { action ->
+                                Box(
+                                    Modifier.align(
+                                        Alignment.CenterVertically,
+                                    ),
+                                ) {
+                                    ActionLevelChip(
+                                        action,
+                                        levels.getValue(action),
+                                        muted = !selected,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -217,36 +197,9 @@ fun SiteModeCards(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermissionColorLegend() {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        PermissionLevel.entries.forEach { level ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(10.dp)
-                        .background(
-                            permissionLevelColor(level),
-                            CircleShape,
-                        ),
-                )
-                Text(
-                    level.label,
-                    color = PermissionInk,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    PermissionLegend()
 }
 
 @Composable
@@ -255,43 +208,12 @@ fun AlsoAllowSubdomainsRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) },
-        shape = RoundedCornerShape(14.dp),
-        color = PermissionSubdomainBlock,
-    ) {
-        Row(
-            Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(
-                checked = checked,
-                onCheckedChange = onChange,
-                colors = CheckboxDefaults.colors(
-                    checkedColor = PermissionTeal,
-                    uncheckedColor = PermissionMuted,
-                    checkmarkColor = Color.White,
-                ),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Also allow subdomains",
-                    color = PermissionInk,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    "e.g. checkout.$host",
-                    color = PermissionMuted,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    maxLines = 2,
-                )
-            }
-        }
-    }
+    PermissionCheckboxRow(
+        title = "Also allow subdomains",
+        description = "e.g. checkout.$host",
+        checked = checked,
+        onChange = onChange,
+    )
 }
 
 @Composable
@@ -309,25 +231,38 @@ internal fun DurationPills(
                 modifier = Modifier
                     .weight(1f)
                     .clickable { onSelect(days) },
-                shape = RoundedCornerShape(999.dp),
-                color = if (selected) PermissionTeal else Color.White,
+                shape = RoundedCornerShape(
+                    PermissionTokens.pillRadius,
+                ),
+                color = if (selected) {
+                    PermissionTokens.teal
+                } else {
+                    PermissionTokens.surface
+                },
                 border = BorderStroke(
                     1.dp,
-                    if (selected) PermissionTeal else PermissionBorder,
+                    if (selected) {
+                        PermissionTokens.teal
+                    } else {
+                        PermissionTokens.border
+                    },
                 ),
             ) {
-                Text(
+                PermissionText(
                     "$days days",
-                    Modifier.padding(vertical = 10.dp),
-                    color = if (selected) Color.White else PermissionInk,
-                    fontSize = 14.sp,
+                    PermissionTokens.bodySmall,
+                    Modifier.padding(vertical = 8.dp),
+                    color = if (selected) {
+                        Color.White
+                    } else {
+                        PermissionTokens.ink
+                    },
                     fontWeight = if (selected) {
                         FontWeight.Bold
                     } else {
                         FontWeight.Medium
                     },
                     maxLines = 1,
-                    softWrap = false,
                     textAlign = TextAlign.Center,
                 )
             }
@@ -340,11 +275,14 @@ internal fun SiteDurationPicker(
     selectedDays: Int,
     onSelect: (Int) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
+    Column(
+        verticalArrangement = Arrangement.spacedBy(
+            PermissionTokens.rowGap,
+        ),
+    ) {
+        PermissionText(
             "This site lasts",
-            color = PermissionInk,
-            fontSize = 14.sp,
+            PermissionTokens.bodySmall,
             fontWeight = FontWeight.SemiBold,
         )
         DurationPills(selectedDays, onSelect)
@@ -355,20 +293,17 @@ internal fun SiteDurationPicker(
 internal fun PermissionGreyNotes(lines: List<String>) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = PermissionGreyBlock,
+        shape = RoundedCornerShape(PermissionTokens.blockRadius),
+        color = PermissionTokens.greyBlock,
     ) {
         Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.padding(PermissionTokens.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(
+                PermissionTokens.rowGap,
+            ),
         ) {
             lines.forEach { line ->
-                Text(
-                    line,
-                    color = PermissionInk,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                )
+                PermissionText(line, PermissionTokens.bodySmall)
             }
         }
     }
@@ -388,6 +323,14 @@ internal val SitePermissionModifyNotes = SitePermissionShortNotes +
             "decide, except hard-locked fields stay blocked.",
     )
 
+internal val AgentAccessPriorityNotes = listOf(
+    "Hard-locked fields (password, OTP, card) are always blocked.",
+    "Pay, delete and transfer always ask.",
+    "Field filling rules win over the site mode.",
+    "The site mode decides the rest. A dangerous download " +
+        "still warns.",
+)
+
 @Composable
 fun PermissionLevelDropdown(
     level: PermissionLevel,
@@ -398,19 +341,19 @@ fun PermissionLevelDropdown(
     Box {
         Surface(
             modifier = Modifier.clickable { expanded = true },
-            shape = RoundedCornerShape(999.dp),
-            color = Color.White,
+            shape = RoundedCornerShape(PermissionTokens.pillRadius),
+            color = permissionLevelChipColor(level),
             border = BorderStroke(1.5.dp, textColor),
         ) {
             Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
+                PermissionText(
                     level.label,
+                    PermissionTokens.bodySmall,
                     color = textColor,
-                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
@@ -418,13 +361,14 @@ fun PermissionLevelDropdown(
                     Icons.Default.KeyboardArrowDown,
                     contentDescription = "Choose",
                     tint = textColor,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            containerColor = PermissionTokens.surface,
         ) {
             PermissionLevel.entries.forEach { choice ->
                 DropdownMenuItem(
@@ -443,8 +387,9 @@ fun PermissionLevelDropdown(
                                         CircleShape,
                                     ),
                             )
-                            Text(
+                            PermissionText(
                                 choice.label,
+                                PermissionTokens.bodySmall,
                                 color =
                                     permissionLevelTextColor(choice),
                                 fontWeight = FontWeight.SemiBold,
@@ -465,34 +410,25 @@ fun PermissionLevelDropdown(
 internal fun FixedPermissionRow(
     label: String,
     pill: String,
-    pillColor: Color,
-    pillTextColor: Color,
+    level: PermissionLevel,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp),
+            .heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
+        PermissionText(
             label,
+            PermissionTokens.body,
             Modifier.weight(1f),
-            color = PermissionInk,
-            fontSize = 15.sp,
         )
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = pillColor,
-        ) {
-            Text(
-                pill,
-                Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                color = pillTextColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
+        PermissionChip(
+            label = pill,
+            background = permissionLevelChipColor(level),
+            textColor = permissionLevelTextColor(level),
+        )
     }
 }
 
@@ -506,14 +442,14 @@ fun SitePermissionModifyTable(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp),
+                    .heightIn(min = 42.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
+                PermissionText(
                     action.label,
+                    PermissionTokens.body,
                     Modifier.weight(1f),
-                    color = PermissionInk,
-                    fontSize = 15.sp,
                 )
                 PermissionLevelDropdown(
                     level = levels.getValue(action),
@@ -526,96 +462,13 @@ fun SitePermissionModifyTable(
         FixedPermissionRow(
             label = "Pay · delete · transfer",
             pill = "Always ask",
-            pillColor = Color(0xFFFEF3C7),
-            pillTextColor = Color(0xFF92400E),
+            level = PermissionLevel.ONCE,
         )
         FixedPermissionRow(
             label = "Password · OTP · card",
             pill = "Blocked",
-            pillColor = Color(0xFFFEE2E2),
-            pillTextColor = PermissionRed,
+            level = PermissionLevel.BLOCK,
         )
-    }
-}
-
-class MinimizedApprovalState {
-    var minimizedId by mutableStateOf<String?>(null)
-    var offsetX by mutableStateOf(0f)
-    var offsetY by mutableStateOf(0f)
-
-    fun minimize(id: String) {
-        minimizedId = id
-    }
-
-    fun restore(id: String) {
-        if (minimizedId == id) minimizedId = null
-    }
-
-    fun isMinimized(id: String): Boolean = minimizedId == id
-}
-
-@Composable
-fun rememberMinimizedApprovalState(): MinimizedApprovalState =
-    remember { MinimizedApprovalState() }
-
-@Composable
-fun MinimizableApproval(
-    id: String,
-    state: MinimizedApprovalState,
-    onMinimize: () -> Unit = {},
-    content: @Composable (minimize: () -> Unit) -> Unit,
-) {
-    if (state.isMinimized(id)) {
-        Box(Modifier.fillMaxSize()) {
-            FloatingActionButton(
-                onClick = { state.restore(id) },
-                shape = CircleShape,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 96.dp)
-                    .offset {
-                        IntOffset(
-                            state.offsetX.roundToInt(),
-                            state.offsetY.roundToInt(),
-                        )
-                    }
-                    .pointerInput(id) {
-                        detectDragGestures { change, drag ->
-                            change.consume()
-                            state.offsetX += drag.x
-                            state.offsetY += drag.y
-                        }
-                    },
-            ) {
-                Text("⚠️", fontSize = 22.sp)
-            }
-        }
-    } else {
-        content {
-            state.minimize(id)
-            onMinimize()
-        }
-    }
-}
-
-@Composable
-fun ApprovalDialogTitle(
-    title: String,
-    onMinimize: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = onMinimize) {
-            Text("Minimize", color = PermissionTeal)
-        }
     }
 }
 
@@ -638,7 +491,9 @@ class SiteModeChoiceState(
     )
     var baseMode by mutableStateOf(
         if (initialMode == SiteMode.CUSTOM) {
-            SiteMode.BALANCED
+            SiteModeTable.closestMode(
+                SiteModeTable.complete(initialCustomLevels.orEmpty()),
+            )
         } else {
             initialMode
         },
@@ -653,25 +508,32 @@ class SiteModeChoiceState(
         }
 
     fun selectMode(mode: SiteMode) {
+        if (mode == SiteMode.CUSTOM) {
+            if (customLevels == null) customLevels = levels
+            selectedMode = SiteMode.CUSTOM
+            return
+        }
         selectedMode = mode
-        customLevels = null
-        if (mode != SiteMode.CUSTOM) baseMode = mode
+        baseMode = mode
     }
 
     fun applyLevels(changed: Map<SiteAction, PermissionLevel>) {
         val mode = SiteModeTable.modeFor(changed)
+        if (selectedMode != SiteMode.CUSTOM &&
+            mode == SiteMode.CUSTOM
+        ) {
+            baseMode = selectedMode
+        }
         selectedMode = mode
         if (mode == SiteMode.CUSTOM) {
             customLevels = SiteModeTable.complete(changed)
         } else {
-            customLevels = null
             baseMode = mode
         }
     }
 
     fun resetToBase() {
         selectedMode = baseMode
-        customLevels = null
     }
 
     fun toChoice(): SiteModeChoice = SiteModeChoice(
@@ -704,11 +566,29 @@ fun rememberSiteModeChoiceState(
 }
 
 @Composable
+internal fun CustomModeCaption(state: SiteModeChoiceState) {
+    if (state.selectedMode == SiteMode.CUSTOM) {
+        PermissionText(
+            "Custom — based on ${state.baseMode.label}. " +
+                "Editing any row makes this Custom.",
+            PermissionTokens.bodySmall,
+            color = PermissionTokens.teal,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
 internal fun SitePermissionModifyContent(
     host: String,
     state: SiteModeChoiceState,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(
+            PermissionTokens.sectionGap,
+        ),
+    ) {
+        PermissionText(host, PermissionTokens.heading)
         AlsoAllowSubdomainsRow(
             host = host,
             checked = state.includeSubdomains,
@@ -718,16 +598,21 @@ internal fun SitePermissionModifyContent(
             selectedDays = state.durationDays,
             onSelect = { state.durationDays = it },
         )
-        Text(
+        PermissionText(
             if (state.selectedMode == SiteMode.CUSTOM) {
                 "Custom"
             } else {
                 state.selectedMode.label
             },
-            color = PermissionInk,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
+            PermissionTokens.heading,
         )
+        CustomModeCaption(state)
+        if (state.selectedMode != SiteMode.CUSTOM) {
+            PermissionText(
+                "Editing any row makes this Custom.",
+                PermissionTokens.caption,
+            )
+        }
         SitePermissionModifyTable(
             levels = state.levels,
             onChange = { state.applyLevels(it) },
@@ -739,73 +624,17 @@ internal fun SitePermissionModifyContent(
                 .align(Alignment.CenterHorizontally)
                 .clickable { state.resetToBase() }
                 .padding(vertical = 4.dp),
-            color = PermissionTeal,
-            fontSize = 14.sp,
+            style = PermissionTokens.bodySmall,
+            color = PermissionTokens.teal,
             fontWeight = FontWeight.SemiBold,
             textDecoration = TextDecoration.Underline,
         )
-        OutlinedButton(
+        PermissionPillButton(
+            label = "‹ Modes",
             onClick = { state.modifying = false },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, PermissionTeal),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = PermissionTeal,
-            ),
-        ) {
-            Text("Back", fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-internal fun PermissionDialogShell(
-    footer: @Composable (ColumnScope.() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Dialog(
-        onDismissRequest = { },
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false,
-        ),
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = Color.White,
-        ) {
-            Column(Modifier.heightIn(max = 680.dp)) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
-                    verticalArrangement =
-                        Arrangement.spacedBy(12.dp),
-                ) {
-                    content()
-                }
-                if (footer != null) {
-                    Column(
-                        Modifier.padding(
-                            start = 18.dp,
-                            end = 18.dp,
-                            top = 4.dp,
-                            bottom = 18.dp,
-                        ),
-                        verticalArrangement =
-                            Arrangement.spacedBy(4.dp),
-                    ) {
-                        footer()
-                    }
-                }
-            }
-        }
+            filled = false,
+        )
     }
 }
 
@@ -821,100 +650,36 @@ fun SiteModeChoiceDialog(
     heading: String = "Agent wants to use $host",
     subheading: String = "Manage permissions on this site",
     contextText: String? = null,
+    redirectSourceHost: String? = null,
 ) {
     PermissionDialogShell(
         footer = {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedButton(
-                    onClick = onDeny,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.5.dp, PermissionRed),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = PermissionRed,
-                        containerColor = Color.White,
-                    ),
-                    contentPadding = PaddingValues(
-                        horizontal = 8.dp,
-                        vertical = 10.dp,
-                    ),
-                ) {
-                    Text(
-                        denyLabel,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                Button(
-                    onClick = { onConfirm(state.toChoice()) },
-                    modifier = Modifier
-                        .weight(1.25f)
-                        .heightIn(min = 52.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PermissionTeal,
-                        contentColor = Color.White,
-                    ),
-                    contentPadding = PaddingValues(
-                        horizontal = 8.dp,
-                        vertical = 10.dp,
-                    ),
-                ) {
-                    Text(
-                        confirmLabel
-                            ?: "Allow with ${state.selectedMode.label}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
+            PermissionDecisionButtons(
+                denyLabel = denyLabel,
+                allowLabel = confirmLabel
+                    ?: "Allow with ${state.selectedMode.label}",
+                onDeny = onDeny,
+                onAllow = { onConfirm(state.toChoice()) },
+            )
         },
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
+        PermissionDialogHeader(
+            title = heading,
+            subtitle = subheading,
+            onMinimize = onMinimize,
+        )
+        if (redirectSourceHost != null &&
+            redirectSourceHost.isNotBlank()
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    heading,
-                    color = PermissionInk,
-                    fontSize = 20.sp,
-                    lineHeight = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    subheading,
-                    color = PermissionMuted,
-                    fontSize = 14.sp,
-                )
-            }
-            TextButton(
-                onClick = onMinimize,
-                contentPadding = PaddingValues(horizontal = 8.dp),
-            ) {
-                Text(
-                    "Minimize",
-                    color = PermissionTeal,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
+            PermissionText(
+                "Redirected from $redirectSourceHost",
+                PermissionTokens.bodySmall,
+                color = PermissionTokens.warningInk,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
         if (contextText != null) {
-            Text(
-                contextText,
-                color = PermissionInk,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            )
+            PermissionText(contextText, PermissionTokens.bodySmall)
         }
         if (state.modifying) {
             SitePermissionModifyContent(host, state)
@@ -928,16 +693,18 @@ fun SiteModeChoiceDialog(
                 selectedMode = state.selectedMode,
                 customLevels = state.customLevels,
                 onSelect = { state.selectMode(it) },
+                baseMode = state.baseMode,
             )
+            CustomModeCaption(state)
             PermissionColorLegend()
             Text(
                 "click here to modify",
                 Modifier
                     .align(Alignment.CenterHorizontally)
                     .clickable { state.modifying = true }
-                    .padding(vertical = 4.dp),
-                color = PermissionTeal,
-                fontSize = 14.sp,
+                    .padding(vertical = 2.dp),
+                style = PermissionTokens.bodySmall,
+                color = PermissionTokens.teal,
                 fontWeight = FontWeight.SemiBold,
                 textDecoration = TextDecoration.Underline,
             )
@@ -945,6 +712,7 @@ fun SiteModeChoiceDialog(
         }
     }
 }
+
 class AgentWebOnboardingState(
     initialDurationDays: Int,
 ) {
@@ -965,74 +733,50 @@ fun AgentWebOnboardingDialog(
 ) {
     PermissionDialogShell(
         footer = {
-            Button(
-                onClick = {
-                    if (state.step < 2) {
-                        state.step += 1
+            if (state.step > 0) {
+                PermissionDecisionButtons(
+                    denyLabel = "Back",
+                    allowLabel = if (state.step < 2) {
+                        "Next"
                     } else {
-                        onDone(state.durationDays)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = PermissionTeal,
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text(
-                    if (state.step < 2) "Next" else "I understand",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+                        "I understand"
+                    },
+                    onDeny = { state.step -= 1 },
+                    onAllow = {
+                        if (state.step < 2) {
+                            state.step += 1
+                        } else {
+                            onDone(state.durationDays)
+                        }
+                    },
+                    denyDanger = false,
+                )
+            } else {
+                PermissionPillButton(
+                    label = "Next",
+                    onClick = { state.step += 1 },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
             ) {
-                if (state.step > 0) {
-                    TextButton(onClick = { state.step -= 1 }) {
-                        Text("Back", color = PermissionMuted)
-                    }
-                }
                 TextButton(onClick = onSkip) {
-                    Text("Skip", color = PermissionMuted)
+                    PermissionText(
+                        "Skip",
+                        PermissionTokens.bodySmall,
+                        color = PermissionTokens.muted,
+                    )
                 }
             }
         },
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Agent access",
-                    color = PermissionInk,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "First time",
-                    color = PermissionTeal,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            TextButton(
-                onClick = onMinimize,
-                contentPadding = PaddingValues(horizontal = 8.dp),
-            ) {
-                Text(
-                    "Minimize",
-                    color = PermissionTeal,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-        }
+        PermissionDialogHeader(
+            title = "Agent access",
+            subtitle = "First time",
+            onMinimize = onMinimize,
+        )
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1044,11 +788,13 @@ fun AgentWebOnboardingDialog(
                         .height(6.dp)
                         .background(
                             if (index <= state.step) {
-                                PermissionTeal
+                                PermissionTokens.teal
                             } else {
-                                Color(0xFFE5E7EB)
+                                PermissionTokens.track
                             },
-                            RoundedCornerShape(999.dp),
+                            RoundedCornerShape(
+                                PermissionTokens.pillRadius,
+                            ),
                         ),
                 )
             }
@@ -1066,37 +812,25 @@ fun AgentWebOnboardingDialog(
                             "Password · OTP · card stay blocked.",
                     ),
                 )
-                PermissionColorLegend()
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFFFFF7E6),
-                ) {
-                    Text(
-                        "Signed-in warning: where you are " +
-                            "signed in, the agent works with " +
-                            "your account and can see and do " +
-                            "what your account can.",
-                        Modifier.padding(14.dp),
-                        color = Color(0xFF92400E),
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Text(
+                PermissionLegend(withMeanings = true)
+                PermissionWarningBlock(
+                    "Signed-in warning: where you are signed " +
+                        "in, the agent works with your account " +
+                        "and can see and do what your account " +
+                        "can. Only tabs marked With AI are " +
+                        "open to the agent.",
+                )
+                PermissionText(
                     "Change anything later in Settings → " +
                         "Agent access.",
-                    color = PermissionMuted,
-                    fontSize = 14.sp,
+                    PermissionTokens.bodySmall,
+                    color = PermissionTokens.muted,
                 )
             }
             1 -> {
-                Text(
+                PermissionText(
                     "How long a site permission lasts",
-                    color = PermissionInk,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    PermissionTokens.heading,
                 )
                 DurationPills(
                     selectedDays = state.durationDays,
@@ -1116,11 +850,9 @@ fun AgentWebOnboardingDialog(
                 )
             }
             else -> {
-                Text(
+                PermissionText(
                     "Grey areas",
-                    color = PermissionInk,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    PermissionTokens.heading,
                 )
                 PermissionGreyNotes(
                     listOf(

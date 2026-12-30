@@ -78,6 +78,18 @@ data class TabInfo(
     val name: String = title.ifBlank { AddressInput.hostOf(url).ifBlank { "New tab" } },
 )
 
+enum class ApprovalPresentation {
+    STEP,
+    THIS_TURN,
+    ONCE,
+    PAYMENT,
+    DELETION,
+    TRANSFER,
+    UPLOAD,
+    DOWNLOAD,
+    FILL,
+}
+
 data class SensitiveApprovalRequest(
     val actionLabel: String,
     val detail: String = "",
@@ -85,6 +97,9 @@ data class SensitiveApprovalRequest(
     val host: String? = null,
     val allowLabel: String = "Allow",
     val alwaysAskLabel: String? = null,
+    val presentation: ApprovalPresentation =
+        ApprovalPresentation.STEP,
+    val thisTurnActions: List<SiteAction> = emptyList(),
     @Volatile var alwaysAsk: Boolean = false,
 )
 
@@ -161,6 +176,7 @@ data class SiteApprovalRequest(
     val initialDurationDays: Int =
         SitePermissionProfiles.DEFAULT_DURATION_DAYS,
     val expired: Boolean = false,
+    val redirectSourceHost: String? = null,
     val result: CompletableDeferred<SiteModeChoice?> =
         CompletableDeferred(),
 )

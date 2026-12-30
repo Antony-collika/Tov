@@ -18,30 +18,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.byokchat.browser.AutoRunScripts
@@ -95,17 +85,21 @@ private fun ScriptScreenHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = PermissionTokens.ink)
         }
-        Text(
+        PermissionText(
             title,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f),
+            PermissionTokens.title,
+            Modifier.weight(1f),
         )
         if (saveLabel != null && onSave != null) {
             TextButton(onClick = onSave, modifier = Modifier.height(48.dp)) {
-                Text(saveLabel, fontWeight = FontWeight.Bold)
+                PermissionText(
+                    saveLabel,
+                    PermissionTokens.body,
+                    color = PermissionTokens.teal,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }
@@ -129,7 +123,7 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
             decorFitsSystemWindows = false,
         ),
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Surface(Modifier.fillMaxSize(), color = PermissionTokens.surface) {
             Column(
                 Modifier.fillMaxSize().statusBarsPadding()
                     .navigationBarsPadding().imePadding(),
@@ -143,26 +137,26 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
+                        PermissionText(
                             "The agent runs an enabled script without asking " +
                                 "again, only on the sites listed for it.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            PermissionTokens.caption,
                         )
-                        Button(
+                        PermissionPillButton(
+                            label = "New script",
                             onClick = { createNonce = (createNonce ?: 0) + 1 },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text("New script") }
+                        )
                         if (scripts.isEmpty()) {
-                            Text(
+                            PermissionText(
                                 "No saved scripts yet. Create one yourself, or " +
                                     "ask the agent to save a repeatable action " +
                                     "and approve it.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                PermissionTokens.bodySmall,
                             )
                         }
                         scripts.forEach { script ->
-                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            PermissionSettingsCard(horizontalPadding = 0.dp) {
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clickable { editingId = script.id }
@@ -170,40 +164,39 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(
+                                    PermissionText(
                                         script.name,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        PermissionTokens.body,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     if (script.description.isNotBlank()) {
-                                        Text(
+                                        PermissionText(
                                             script.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme
-                                                .onSurfaceVariant,
+                                            PermissionTokens.caption,
                                         )
                                     }
-                                    Text(
+                                    PermissionText(
                                         "Sites: ${script.scopeSummary()}" +
                                             if (script.enabled) "" else " · Off",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
+                                        PermissionTokens.caption,
                                     )
-                                    Text(
+                                    PermissionText(
                                         ScriptApproval.statusLabel(
                                             ScriptApproval.state(
                                                 script,
                                                 System.currentTimeMillis(),
                                             ),
                                         ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme
-                                            .onSurfaceVariant,
+                                        PermissionTokens.caption,
                                     )
                                 }
                                 TextButton(onClick = { deleting = script }) {
-                                    Text("Delete")
+                                    PermissionText(
+                                        "Delete",
+                                        PermissionTokens.bodySmall,
+                                        color = PermissionTokens.red,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
                                 }
                             }
                             Row(
@@ -221,7 +214,14 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                             ScriptApproval.revokedCopy(script),
                                         )
                                         tick++
-                                    }) { Text("Revoke approval") }
+                                    }) {
+                                        PermissionText(
+                                            "Revoke approval",
+                                            PermissionTokens.bodySmall,
+                                            color = PermissionTokens.red,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 } else {
                                     TextButton(onClick = {
                                         store.upsert(
@@ -231,8 +231,16 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
                                             ),
                                         )
                                         tick++
-                                    }) { Text("Reapprove") }
+                                    }) {
+                                        PermissionText(
+                                            "Reapprove",
+                                            PermissionTokens.bodySmall,
+                                            color = PermissionTokens.teal,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 }
+                            }
                             }
                         }
                         Spacer(Modifier.height(16.dp))
@@ -335,26 +343,32 @@ fun UserScriptsSheet(store: UserScriptStore, onDismiss: () -> Unit) {
     }
 
     deleting?.let { script ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete this script?") },
-            text = {
-                Text(
-                    "\"${script.name}\" will be removed from Saved scripts. " +
-                        "The agent will no longer be able to run it.",
+        PermissionDialogShell(
+            dismissible = true,
+            onDismiss = { deleting = null },
+            footer = {
+                PermissionDecisionButtons(
+                    denyLabel = "Cancel",
+                    allowLabel = "Delete",
+                    onDeny = { deleting = null },
+                    onAllow = {
+                        store.delete(script.id)
+                        deleting = null
+                        tick++
+                    },
+                    allowDanger = true,
+                    denyDanger = false,
                 )
             },
-            confirmButton = {
-                Button(onClick = {
-                    store.delete(script.id)
-                    deleting = null
-                    tick++
-                }) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("Cancel") }
-            },
-        )
+        ) {
+            PermissionDialogHeader(title = "Delete this script?")
+            PermissionText(
+                "\"${script.name}\" will be removed from " +
+                    "Saved scripts. The agent will no longer " +
+                    "be able to run it.",
+                PermissionTokens.bodySmall,
+            )
+        }
     }
 }
 
@@ -365,17 +379,11 @@ internal fun AutoRunTimingSelector(
 ) {
     Column {
         AutoRunTiming.entries.forEach { option ->
-            Row(
-                Modifier.fillMaxWidth().clickable { onTimingChange(option) }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = timing == option,
-                    onClick = { onTimingChange(option) },
-                )
-                Text(option.label, style = MaterialTheme.typography.bodyMedium)
-            }
+            PermissionChoiceRow(
+                title = option.label,
+                selected = timing == option,
+                onClick = { onTimingChange(option) },
+            )
         }
     }
 }
@@ -480,18 +488,16 @@ internal fun UserScriptForm(
             }).fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
+            PermissionTextField(
                 value = name,
                 onValueChange = { name = it },
                 singleLine = true,
-                label = { Text("Name") },
-                modifier = Modifier.fillMaxWidth(),
+                label = "Name",
             )
-            OutlinedTextField(
+            PermissionTextField(
                 value = description,
                 onValueChange = { description = it },
-                label = { Text("Description") },
-                modifier = Modifier.fillMaxWidth(),
+                label = "Description",
             )
             UserScriptScopeEditor(
                 allSites = allSites,
@@ -501,67 +507,43 @@ internal fun UserScriptForm(
                 includeSubdomains = includeSubdomains,
                 onIncludeSubdomainsChange = { includeSubdomains = it },
             )
-            OutlinedTextField(
+            PermissionTextField(
                 value = code,
                 onValueChange = { code = it },
-                label = {
-                    Text(
-                        if (kind == MotionScripts.KIND_MOTION) "Motion profile"
-                        else "Code",
-                    )
+                label = if (kind == MotionScripts.KIND_MOTION) {
+                    "Motion profile"
+                } else {
+                    "Code"
                 },
-                textStyle = MaterialTheme.typography.bodySmall
-                    .copy(fontFamily = FontFamily.Monospace),
                 minLines = 6,
-                modifier = Modifier.fillMaxWidth(),
+                monospace = true,
             )
-            Row(
-                Modifier.fillMaxWidth().clickable { enabled = !enabled },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Enabled", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Off: saved, but the agent cannot run it",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = enabled, onCheckedChange = { enabled = it })
-            }
+            PermissionSwitchRow(
+                title = "Enabled",
+                description =
+                    "Off: saved, but the agent cannot run it",
+                checked = enabled,
+                onChange = { enabled = it },
+            )
             if (kind == MotionScripts.KIND_INTENT) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clickable(enabled = autoRunBlockerReason == null || autoRun) {
-                            autoRun = !autoRun
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Auto-run", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            "Runs by itself on every matching page load, " +
-                                "without asking again",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = autoRun,
-                        enabled = autoRunBlockerReason == null || autoRun,
-                        onCheckedChange = { autoRun = it },
-                    )
-                }
+                PermissionSwitchRow(
+                    title = "Auto-run",
+                    description = "Runs by itself on every " +
+                        "matching page load, without asking again",
+                    checked = autoRun,
+                    enabled = autoRunBlockerReason == null || autoRun,
+                    onChange = { autoRun = it },
+                )
                 if (autoRunBlockerReason != null) {
-                    Text(
+                    PermissionText(
                         if (autoRun) {
                             "Auto-run is on but this script will not run: " +
                                 autoRunBlockerReason
                         } else {
                             "Cannot auto-run: $autoRunBlockerReason"
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        PermissionTokens.bodySmall,
+                        color = PermissionTokens.red,
                     )
                 }
                 if (autoRun) {
@@ -572,10 +554,10 @@ internal fun UserScriptForm(
                 }
             }
             error?.let {
-                Text(
+                PermissionText(
                     it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    PermissionTokens.bodySmall,
+                    color = PermissionTokens.red,
                 )
             }
             Spacer(Modifier.height(16.dp))
@@ -583,28 +565,41 @@ internal fun UserScriptForm(
     }
 
     if (showDiscardPrompt) {
-        AlertDialog(
-            onDismissRequest = { showDiscardPrompt = false },
-            title = { Text("Unsaved changes") },
-            text = { Text("Save your changes before leaving?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDiscardPrompt = false
-                    attemptSave()
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        showDiscardPrompt = false
-                        onCancel()
-                    }) { Text("Discard") }
-                    TextButton(onClick = { showDiscardPrompt = false }) {
-                        Text("Cancel")
-                    }
+        PermissionDialogShell(
+            dismissible = true,
+            onDismiss = { showDiscardPrompt = false },
+            footer = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PermissionDecisionButtons(
+                        denyLabel = "Discard",
+                        allowLabel = "Save",
+                        onDeny = {
+                            showDiscardPrompt = false
+                            onCancel()
+                        },
+                        onAllow = {
+                            showDiscardPrompt = false
+                            attemptSave()
+                        },
+                    )
+                    PermissionPillButton(
+                        label = "Cancel",
+                        onClick = { showDiscardPrompt = false },
+                        modifier = Modifier.fillMaxWidth(),
+                        filled = false,
+                        danger = false,
+                    )
                 }
             },
-        )
+        ) {
+            PermissionDialogHeader(title = "Unsaved changes")
+            PermissionText(
+                "Save your changes before leaving?",
+                PermissionTokens.bodySmall,
+            )
+        }
     }
 }
 
@@ -617,52 +612,34 @@ internal fun UserScriptScopeEditor(
     includeSubdomains: Boolean = false,
     onIncludeSubdomainsChange: (Boolean) -> Unit = {},
 ) {
-    Row(
-        Modifier.fillMaxWidth().clickable { onAllSitesChange(!allSites) },
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        verticalArrangement = Arrangement.spacedBy(
+            PermissionTokens.sectionGap,
+        ),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("Allow on all sites", style = MaterialTheme.typography.bodyMedium)
-            Text(
-                "Off: only the sites listed below",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = allSites, onCheckedChange = onAllSitesChange)
-    }
-    if (!allSites) {
-        OutlinedTextField(
-            value = sitesText,
-            onValueChange = onSitesTextChange,
-            label = { Text("Sites") },
-            placeholder = { Text("youtube.com") },
-            supportingText = {
-                Text("One site per line, exact host only.")
-            },
-            minLines = 2,
-            modifier = Modifier.fillMaxWidth(),
+        PermissionSwitchRow(
+            title = "Allow on all sites",
+            description = "Off: only the sites listed below",
+            checked = allSites,
+            onChange = onAllSitesChange,
         )
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable { onIncludeSubdomainsChange(!includeSubdomains) },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Include subdomains",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "Off: only the exact hosts above. On: also " +
-                        "addresses like m.youtube.com for youtube.com",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
+        if (!allSites) {
+            PermissionTextField(
+                value = sitesText,
+                onValueChange = onSitesTextChange,
+                label = "Sites",
+                placeholder = "youtube.com",
+                supportingText =
+                    "One site per line, exact host only.",
+                minLines = 2,
+            )
+            PermissionSwitchRow(
+                title = "Include subdomains",
+                description = "Off: only the exact hosts " +
+                    "above. On: also addresses like " +
+                    "m.youtube.com for youtube.com",
                 checked = includeSubdomains,
-                onCheckedChange = onIncludeSubdomainsChange,
+                onChange = onIncludeSubdomainsChange,
             )
         }
     }
