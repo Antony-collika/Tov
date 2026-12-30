@@ -40,6 +40,24 @@ class BlankBrowserHealPolicyTest {
     }
 
     @Test
+    fun incidentKeyIgnoresSizeAndKeysOnTabResumeAttach() {
+        val key = BlankBrowserHealPolicy.incidentKey("tab-a", 2, 3)
+        assertEquals(
+            key,
+            BlankBrowserHealPolicy.incidentKey("tab-a", 2, 3),
+        )
+        assertFalse(
+            key == BlankBrowserHealPolicy.incidentKey("tab-b", 2, 3),
+        )
+        assertFalse(
+            key == BlankBrowserHealPolicy.incidentKey("tab-a", 3, 3),
+        )
+        assertFalse(
+            key == BlankBrowserHealPolicy.incidentKey("tab-a", 2, 4),
+        )
+    }
+
+    @Test
     fun checkOnlyWhenBrowserSettledAndViewOnScreen() {
         assertTrue(
             BlankBrowserHealPolicy.shouldCheck(

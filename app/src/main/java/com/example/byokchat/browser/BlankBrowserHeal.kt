@@ -20,6 +20,12 @@ object BlankBrowserHealPolicy {
         else -> Step.GIVE_UP
     }
 
+    fun incidentKey(
+        tabId: String?,
+        resumeSeq: Int,
+        attachSeq: Int,
+    ): String = "$tabId|$resumeSeq|$attachSeq"
+
     fun shouldCheck(
         browserResumed: Boolean,
         attached: Boolean,

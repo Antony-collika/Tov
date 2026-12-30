@@ -273,6 +273,22 @@ object AgentStatus {
         this[((tick % size) + size) % size]
 }
 
+object WebViewKeyboardPolicy {
+
+    const val SELF_RESIZING_VISUAL_VIEWPORT_MAJOR = 139
+
+    fun majorVersion(versionName: String?): Int? =
+        versionName?.trim()
+            ?.takeWhile { it.isDigit() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.toIntOrNull()
+
+    fun shouldApplyImePadding(versionName: String?): Boolean {
+        val major = majorVersion(versionName) ?: return true
+        return major < SELF_RESIZING_VISUAL_VIEWPORT_MAJOR
+    }
+}
+
 object PullToReloadPolicy {
 
     const val THRESHOLD_DP = 72f

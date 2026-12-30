@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -314,6 +313,14 @@ fun BrowserScreen(
         KeyboardLockPolicy.isLocked(ownership, tab.id, agentTabId)
     } ?: false
     val pasteUserDriving = !agentDrivingViewedTab
+    val applyWebImePadding = remember(context) {
+        WebViewKeyboardPolicy.shouldApplyImePadding(
+            runCatching {
+                androidx.webkit.WebViewCompat
+                    .getCurrentWebViewPackage(context)?.versionName
+            }.getOrNull(),
+        )
+    }
     val agentWaitingPasswordBox = passwordBoxes.values
         .firstOrNull { it.agentWaiting }
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
@@ -477,14 +484,17 @@ fun BrowserScreen(
     val paintHealReattachedState = remember { mutableStateOf(false) }
     var paintHealReattached by paintHealReattachedState
     LaunchedEffect(
-        webView, browserResumed, browserResumeSeq,
-        webViewAttachSeq, webAreaSize, viewedVirtualHosted,
+        webView, activeTabId, browserResumeSeq,
+        webViewAttachSeq,
     ) {
         val wv = webView ?: return@LaunchedEffect
         if (!browserResumed) return@LaunchedEffect
         delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
-        val incident = "$activeTabId|$browserResumeSeq|" +
-            "${webAreaSize.width}x${webAreaSize.height}"
+        val incident = BlankBrowserHealPolicy.incidentKey(
+            activeTabId,
+            browserResumeSeq,
+            webViewAttachSeq,
+        )
         if (incident != paintHealIncident) {
             paintHealIncident = incident
             paintHealReattached = false
@@ -959,7 +969,7 @@ fun BrowserScreen(
         },
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).imePadding(),
+            Modifier.fillMaxSize().padding(padding),
         ) {
             val pullEnabled = !agentDrivingViewedTab &&
                 !selecting && !capturing && !editingAddress &&
@@ -986,6 +996,7 @@ fun BrowserScreen(
                 activeMode = activeMode,
                 agentDrivingViewedTab = agentDrivingViewedTab,
                 pasteUserDriving = pasteUserDriving,
+                applyWebImePadding = applyWebImePadding,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
                 webViewHealTickState = webViewHealTickState,

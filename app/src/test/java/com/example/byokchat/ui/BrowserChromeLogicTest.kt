@@ -288,6 +288,29 @@ class BrowserChromeLogicTest {
     }
 
     @Test
+    fun imePaddingOnlyForWebViewBeforeSelfResizingViewport() {
+        assertTrue(
+            WebViewKeyboardPolicy.shouldApplyImePadding("138.0.7204.179"),
+        )
+        assertFalse(
+            WebViewKeyboardPolicy.shouldApplyImePadding("139.0.7258.143"),
+        )
+        assertFalse(
+            WebViewKeyboardPolicy.shouldApplyImePadding("140.0.7339.207"),
+        )
+        assertTrue(WebViewKeyboardPolicy.shouldApplyImePadding(null))
+        assertTrue(WebViewKeyboardPolicy.shouldApplyImePadding(""))
+        assertTrue(
+            WebViewKeyboardPolicy.shouldApplyImePadding("unknown"),
+        )
+        assertEquals(
+            139,
+            WebViewKeyboardPolicy.majorVersion("139.0.7258.143"),
+        )
+        assertNull(WebViewKeyboardPolicy.majorVersion(null))
+    }
+
+    @Test
     fun pullToReloadLockedOnlyWhileAgentBrowses() {
         assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.AgentDriving))
         assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.CheckingChanges))

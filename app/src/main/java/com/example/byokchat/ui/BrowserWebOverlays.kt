@@ -525,6 +525,7 @@ internal fun BoxScope.BrowserWebOverlays(
                 }
             },
             modifier = Modifier.align(Alignment.BottomEnd)
+                .imePadding()
                 .padding(
                     end = 16.dp,
                     bottom = if (notice != null) 84.dp else 16.dp,
