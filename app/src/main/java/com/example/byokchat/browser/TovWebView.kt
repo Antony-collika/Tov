@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import android.content.Context
 import android.view.ActionMode
+import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
@@ -24,6 +25,30 @@ class TovWebView(context: Context) : WebView(context) {
             return null
         }
         return super.onCreateInputConnection(outAttrs)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val action = BrowserFunctionKeys.decide(
+            keyCode = event.keyCode,
+            ctrlPressed = event.isCtrlPressed,
+            textEditorFocused = super.onCheckIsTextEditor(),
+        )
+        if (action == BrowserFunctionKeys.Action.PASS_TO_PAGE) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (action) {
+                BrowserFunctionKeys.Action.PAGE_UP -> pageUp(false)
+                BrowserFunctionKeys.Action.PAGE_DOWN -> pageDown(false)
+                BrowserFunctionKeys.Action.SCROLL_TOP -> pageUp(true)
+                BrowserFunctionKeys.Action.SCROLL_BOTTOM ->
+                    pageDown(true)
+                BrowserFunctionKeys.Action.SELECT_ALL ->
+                    evaluateJavascript(SELECT_ALL_JS, null)
+                BrowserFunctionKeys.Action.PASS_TO_PAGE -> Unit
+            }
+        }
+        return true
     }
 
     var keepWindowVisible: Boolean = false
@@ -108,6 +133,9 @@ class TovWebView(context: Context) : WebView(context) {
         const val MENU_SEND_TO_AI = 0x7e01
                 val SELECTION_TEXT_JS: String by lazy {
             JsAssets.load("js/selection-text.js")
+        }
+        val SELECT_ALL_JS: String by lazy {
+            JsAssets.load("js/select-all-page.js")
         }
     }
 }
