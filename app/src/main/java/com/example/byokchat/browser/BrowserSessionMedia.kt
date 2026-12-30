@@ -70,11 +70,13 @@ fun BrowserSession.onBrowserScreenLeft() {
     }
 }
 
-internal fun BrowserSession.agentDrivingTab(tabId: String?): Boolean =
-    tabId != null && tabId == agentTabIdInternal && (
-        _ownership.value == BrowserOwnership.AgentDriving ||
-            _ownership.value == BrowserOwnership.CheckingChanges
-        )
+internal fun BrowserSession.agentUsingWebOnTab(tabId: String?): Boolean =
+    AgentWebSessionPolicy.isAgentUsingWebOnTab(
+        taskActive = _taskBrief.value != null,
+        ownership = _ownership.value,
+        tabId = tabId,
+        agentTabId = agentTabIdInternal,
+    )
 
 fun BrowserSession.onBrowserOrientationChanged(current: DeviceOrientation) {
     val previous = lastBrowserOrientation
@@ -86,7 +88,7 @@ fun BrowserSession.onBrowserOrientationChanged(current: DeviceOrientation) {
         fullscreenActive = _fullscreenView.value != null,
         immersiveActive = _rotationImmersiveTabId.value != null,
         autoByRotation = fullscreenAutoByRotation,
-        agentDrivingViewedTab = agentDrivingTab(viewedId),
+        agentDrivingViewedTab = agentUsingWebOnTab(viewedId),
     )
     when (action) {
         FullscreenPolicy.RotationAction.ENTER -> {
@@ -111,7 +113,7 @@ internal fun BrowserSession.enterRotationFullscreen(tab: TabState) {
         }.getOrDefault("")
         val probe = FullscreenPolicy.parseProbe(raw)
         if (!probe.isPlayingVideo || viewedTabIdInternal != tab.id ||
-            agentDrivingTab(tab.id) ||
+            agentUsingWebOnTab(tab.id) ||
             lastBrowserOrientation != DeviceOrientation.LANDSCAPE
         ) {
             if (pendingRotationFullscreenTabId == tab.id) {
@@ -156,7 +158,7 @@ internal fun BrowserSession.watchAutoFullscreen(tabId: String) {
 
 internal fun BrowserSession.exitAutoFullscreenIfAgentDriving() {
     val immersiveTabId = _rotationImmersiveTabId.value
-    if (immersiveTabId != null && agentDrivingTab(immersiveTabId)) {
+    if (immersiveTabId != null && agentUsingWebOnTab(immersiveTabId)) {
         _rotationImmersiveTabId.value = null
         if (_fullscreenView.value == null) {
             fullscreenAutoByRotation = false
@@ -166,7 +168,7 @@ internal fun BrowserSession.exitAutoFullscreenIfAgentDriving() {
         }
         return
     }
-    if (fullscreenAutoByRotation && agentDrivingTab(fullscreenTabId)) {
+    if (fullscreenAutoByRotation && agentUsingWebOnTab(fullscreenTabId)) {
         _fullscreenOrientation.value = FullscreenOrientation.UNSPECIFIED
     }
 }
@@ -186,7 +188,7 @@ internal fun BrowserSession.probeFullscreenOrientation(tabId: String) {
         _fullscreenOrientation.value = FullscreenPolicy.orientationForProbe(
             probe = probe,
             autoByRotation = fullscreenAutoByRotation,
-            agentDrivingTab = agentDrivingTab(tabId),
+            agentDrivingTab = agentUsingWebOnTab(tabId),
         )
     }
 }

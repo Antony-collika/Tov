@@ -121,7 +121,6 @@ internal fun WebViewDriver.getOrCreate(): WebView {
         override fun onViewDetachedFromWindow(view: View) = Unit
     })
     wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
-    wv.keyboardSuppressedForAgent = { keyboardGate.isSuppressed() }
     wv.keepWindowVisible = backgroundKeepVisible
     with(wv.settings) {
         javaScriptEnabled = true

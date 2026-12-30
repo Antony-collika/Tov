@@ -101,11 +101,7 @@ interface BrowserDriver {
 
     fun setMediaAutoplayPolicy(policy: MediaAutoplayPolicy) {}
 
-    fun setKeyboardLocked(locked: Boolean) {}
-
-    fun onRealUserTap(fx: Float, fy: Float) {}
-
-    fun onForwardedTouch() {}
+    fun setAgentWebSessionTouchLocked(locked: Boolean) {}
 
     suspend fun ensureViewport() {}
 

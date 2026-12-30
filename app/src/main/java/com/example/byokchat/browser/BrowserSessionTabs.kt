@@ -186,12 +186,14 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
         driver.setMediaAutoplayPolicy(
             mediaAutoplayPolicy(tab.mode, browserSettings().videoAutoplay),
         )
-        driver.setKeyboardLocked(
-            KeyboardLockPolicy.isLocked(
-                _ownership.value,
-                tab.id,
-                agentTabIdInternal,
-            ),
+        driver.setAgentWebSessionTouchLocked(
+            tab.id == viewedTabIdInternal &&
+                AgentWebSessionPolicy.isAgentUsingWebOnViewedTab(
+                    taskActive = _taskBrief.value != null,
+                    ownership = _ownership.value,
+                    viewedTabId = viewedTabIdInternal,
+                    agentTabId = agentTabIdInternal,
+                ),
         )
         if (driver is WebViewDriver) {
             val settings = browserSettings()
@@ -537,7 +539,7 @@ internal fun BrowserSession.updateTabsFlow() {
     _agentTabId.value = agentTabIdInternal
     _taskActive.value = _taskBrief.value != null
     _takeoverActiveFlow.value = takeoverActive
-    syncKeyboardGate()
+    syncAgentWebSessionTouchLock()
 }
 
 internal fun BrowserSession.setAgentTab(tab: TabState?) {
@@ -1008,10 +1010,11 @@ suspend fun BrowserSession.reopenClosedTab(activate: Boolean = true): BrowserSna
 suspend fun BrowserSession.systemBack(): SystemBackAction {
     val tab = viewedTab()
         ?: return SystemBackAction.GO_TO_CHAT
-    val agentDrivingWeb = KeyboardLockPolicy.isLocked(
-        _ownership.value,
-        tab.id,
-        agentTabIdInternal,
+    val agentDrivingWeb = AgentWebSessionPolicy.isAgentUsingWebOnViewedTab(
+        taskActive = _taskBrief.value != null,
+        ownership = _ownership.value,
+        viewedTabId = tab.id,
+        agentTabId = agentTabIdInternal,
     )
     val driver = drivers[tab.id]
     val canGoBack = if (driver != null) {

@@ -67,7 +67,7 @@ import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.DeviceOrientation
 import com.example.byokchat.browser.FullscreenOrientation
-import com.example.byokchat.browser.KeyboardLockPolicy
+import com.example.byokchat.browser.AgentWebSessionPolicy
 import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.setDownloadFolder
@@ -306,13 +306,18 @@ fun BrowserScreen(
     val currentTitle = activeTab?.title?.takeIf { it.isNotBlank() }
     val activeMode = activeTab?.mode ?: TabMode.USER
     val userDriving = ownership == BrowserOwnership.UserDriving
-    val agentDriving = ownership == BrowserOwnership.AgentDriving
+    val agentDrivingLiveSession = taskActive &&
+        ownership == BrowserOwnership.AgentDriving
     val agentTabIdState = session.agentTabId.collectAsState()
     val agentTabId by agentTabIdState
     val liveBrowserTask by session.liveBrowserTask.collectAsState()
-    val agentDrivingViewedTab = activeTab?.let { tab ->
-        KeyboardLockPolicy.isLocked(ownership, tab.id, agentTabId)
-    } ?: false
+    val agentUsingWebOnViewedTab =
+        AgentWebSessionPolicy.isAgentUsingWebOnViewedTab(
+            taskActive = taskActive,
+            ownership = ownership,
+            viewedTabId = activeTab?.id,
+            agentTabId = agentTabId,
+        )
     val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
         ownership == BrowserOwnership.Paused ||
         ownership == BrowserOwnership.Stopped
@@ -346,9 +351,9 @@ fun BrowserScreen(
     }
     val viewedVirtualHostedState = remember { mutableStateOf(false) }
     var viewedVirtualHosted by viewedVirtualHostedState
-    LaunchedEffect(activeTabId, agentDriving) {
+    LaunchedEffect(activeTabId, agentDrivingLiveSession) {
         viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
-        while (agentDriving) {
+        while (agentDrivingLiveSession) {
             delay(200)
             viewedVirtualHosted = session.isViewedWebViewVirtualHosted()
         }
@@ -366,6 +371,12 @@ fun BrowserScreen(
         }
     }
     LaunchedEffect(activeTabId) { editingAddress = false }
+    LaunchedEffect(agentUsingWebOnViewedTab) {
+        if (agentUsingWebOnViewedTab) {
+            editingAddress = false
+            keyboard?.hide()
+        }
+    }
 
     val resolvedCidState = remember { mutableStateOf<String?>(conversationId) }
     var resolvedCid by resolvedCidState
@@ -421,7 +432,7 @@ fun BrowserScreen(
     val narrationKey = narrationPop?.key
     val showNarration = narrationPop != null &&
         !container.browserNarration.isExpired(narrationPop) &&
-        (taskActive || agentDriving || mainGenerating || subWorking ||
+        (taskActive || agentDrivingLiveSession || mainGenerating || subWorking ||
             (lastSentAt > 0L && narrationPop.at >= lastSentAt))
     LaunchedEffect(resolvedCid, narrationKey, narrationPop?.at) {
         val pop = narrationPop ?: return@LaunchedEffect
@@ -616,7 +627,7 @@ fun BrowserScreen(
     }
 
     fun goTo(raw: String) {
-        if (agentDrivingViewedTab) {
+        if (agentUsingWebOnViewedTab) {
             showDriveHint()
             return
         }
@@ -630,7 +641,7 @@ fun BrowserScreen(
     }
 
     fun startEditingAddress() {
-        if (agentDrivingViewedTab) {
+        if (agentUsingWebOnViewedTab) {
             showDriveHint()
             return
         }
@@ -640,7 +651,7 @@ fun BrowserScreen(
     }
 
     fun goBack() {
-        if (agentDrivingViewedTab) {
+        if (agentUsingWebOnViewedTab) {
             showDriveHint()
             return
         }
@@ -649,7 +660,7 @@ fun BrowserScreen(
     }
 
     fun goForward() {
-        if (agentDrivingViewedTab) {
+        if (agentUsingWebOnViewedTab) {
             showDriveHint()
             return
         }
@@ -714,10 +725,10 @@ fun BrowserScreen(
             }
     }
 
-    LaunchedEffect(webView, agentDrivingViewedTab, selecting, capturing) {
+    LaunchedEffect(webView, agentUsingWebOnViewedTab, selecting, capturing) {
         val wv = webView ?: return@LaunchedEffect
         wv.setOnLongClickListener {
-            if (agentDrivingViewedTab || selecting || capturing) {
+            if (agentUsingWebOnViewedTab || selecting || capturing) {
                 return@setOnLongClickListener false
             }
             val hit = runCatching { wv.hitTestResult }.getOrNull()
@@ -963,7 +974,7 @@ fun BrowserScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).imePadding(),
         ) {
-            val pullEnabled = !agentDrivingViewedTab &&
+            val pullEnabled = !agentUsingWebOnViewedTab &&
                 !selecting && !capturing && !editingAddress &&
                 fullscreenView == null && !rotationImmersive &&
                 !showTabsSheet &&
@@ -986,7 +997,7 @@ fun BrowserScreen(
                 currentUrl = currentUrl,
                 currentTitle = currentTitle,
                 activeMode = activeMode,
-                agentDrivingViewedTab = agentDrivingViewedTab,
+                agentUsingWebOnViewedTab = agentUsingWebOnViewedTab,
                 pasteUserDriving = pasteUserDriving,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
@@ -1038,7 +1049,7 @@ fun BrowserScreen(
             if (!rotationImmersive) BrowserBottomBar(
                 onOpenChat = onOpenChat,
                 activeTab = activeTab,
-                agentDriving = agentDriving,
+                agentDriving = agentDrivingLiveSession,
                 showMenuSheetState = showMenuSheetState,
                 showBriefSheetState = showBriefSheetState,
                 showHistorySheetState = showHistorySheetState,

@@ -571,7 +571,7 @@ internal fun BrowserTopBar(
                             activeTool?.phase ==
                             com.example.byokchat.chat.ActiveToolPhase.WAITING_APPROVAL ->
                             "Waiting for your approval"
-                        ownership ==
+                        taskActive && ownership ==
                             BrowserOwnership.CheckingChanges ->
                             "Checking what changed…"
                         agentStatusMode == AgentStatusMode.PAUSING ->

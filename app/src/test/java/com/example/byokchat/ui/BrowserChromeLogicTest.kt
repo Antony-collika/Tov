@@ -241,6 +241,22 @@ class BrowserChromeLogicTest {
             AgentStatusMode.SLEEPING,
             AgentStatus.mode(false, false, BrowserOwnership.UserDriving, false),
         )
+        assertEquals(
+            AgentStatusMode.SLEEPING,
+            AgentStatus.mode(false, false, BrowserOwnership.AgentDriving, false),
+        )
+        assertEquals(
+            AgentStatusMode.SLEEPING,
+            AgentStatus.mode(false, false, BrowserOwnership.CheckingChanges, false),
+        )
+        assertEquals(
+            AgentStatusMode.WORKING,
+            AgentStatus.mode(true, false, BrowserOwnership.AgentDriving, false),
+        )
+        assertEquals(
+            AgentStatusMode.WORKING,
+            AgentStatus.mode(true, false, BrowserOwnership.CheckingChanges, false),
+        )
     }
 
     @Test

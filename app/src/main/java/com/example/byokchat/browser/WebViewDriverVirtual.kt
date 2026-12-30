@@ -266,7 +266,7 @@ internal suspend fun WebViewDriver.screenshotVirtualOnce(drawGrid: Boolean = tru
 internal suspend fun WebViewDriver.screenshotFullPageImpl(): DriverFullPageScreenshot {
     ensureViewport()
     refuseCompressedViewport()
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val start = readScrollPosition()
     if (start.viewportHeight <= 0 || start.documentHeight <= 0) {
         throw IllegalStateException(

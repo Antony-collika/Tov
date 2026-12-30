@@ -5,26 +5,10 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.text.InputType
 import android.webkit.WebView
 
 class TovWebView(context: Context) : WebView(context) {
     var onSendSelectedText: ((String) -> Unit)? = null
-
-    var keyboardSuppressedForAgent: () -> Boolean = { false }
-
-    override fun onCheckIsTextEditor(): Boolean =
-        if (keyboardSuppressedForAgent()) false else super.onCheckIsTextEditor()
-
-    override fun onCreateInputConnection(outAttrs: EditorInfo?): InputConnection? {
-        if (keyboardSuppressedForAgent()) {
-            outAttrs?.inputType = InputType.TYPE_NULL
-            return null
-        }
-        return super.onCreateInputConnection(outAttrs)
-    }
 
     var keepWindowVisible: Boolean = false
         set(value) {

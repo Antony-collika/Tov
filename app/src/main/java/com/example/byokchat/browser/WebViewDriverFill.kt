@@ -9,7 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String): String? {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     suspend fun directFill(): String? {
         val direct = unquoteJsResult(evaluateJs(fillDirectJs(selector, value)))
         return when {
@@ -37,7 +37,7 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         )
     }
     when (measured.optString("state")) {
-        "direct" -> return directFill()
+        "direct" -> return directFill().also { hideKeyboardForAgentWebSession() }
         "disabled" ->
             throw IllegalStateException("That field is disabled, so it cannot be filled.")
         "locked" ->
@@ -53,9 +53,11 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
     delay(60)
     tapTextFieldHuman(selector)
     delay(80)
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val prepared = unquoteJsResult(evaluateJs(fillPrepareJs(selector)))
-    if (prepared == "direct") return directFill()
+    if (prepared == "direct") {
+        return directFill().also { hideKeyboardForAgentWebSession() }
+    }
     when {
         prepared == "disabled" ->
             throw IllegalStateException("That field is disabled, so it cannot be filled.")
@@ -73,7 +75,7 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         simulationEnabled = typingSimulationEnabled,
     )
     for (step in steps) {
-        beginAgentInput()
+        hideKeyboardForAgentWebSession()
         if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)
         val js = when (step.action) {
             TypingAction.INSERT -> fillCharJs(selector, step.text)
@@ -94,7 +96,7 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
             )
         }
     }
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val done = unquoteJsResult(evaluateJs(fillFinishJs(selector)))
     return when {
         done.startsWith("{") -> runCatching {
@@ -102,11 +104,11 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         }.getOrNull()
         done == "not-found" -> throw IllegalStateException("Field not found on the page.")
         else -> null
-    }
+    }.also { hideKeyboardForAgentWebSession() }
 }
 
 internal suspend fun WebViewDriver.tapTextFieldHuman(selector: String) {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val view = try {
         sizedWebViewOrThrow()
     } catch (e: CancellationException) {
@@ -223,6 +225,7 @@ internal suspend fun WebViewDriver.tapTextFieldHuman(selector: String) {
             }
         } finally {
             agentTouchActive = false
+            hideKeyboardForAgentWebSession()
         }
         return
     }
@@ -325,7 +328,7 @@ internal fun WebViewDriver.fillSavedLoginJs(selector: String, value: String): St
     )
 
 internal suspend fun WebViewDriver.selectOptionsImpl(selector: String, values: List<String>) {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
     val result = evaluateJs(
         JsAssets.fill(
@@ -350,4 +353,5 @@ internal suspend fun WebViewDriver.selectOptionsImpl(selector: String, values: L
         }
         else -> throw IllegalStateException("Dropdown not found on the page.")
     }
+    hideKeyboardForAgentWebSession()
 }

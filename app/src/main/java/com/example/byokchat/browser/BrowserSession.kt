@@ -512,8 +512,11 @@ class BrowserSession(
         }
         updateTabsFlow()
         scope.launch {
-            _ownership.collect {
-                syncKeyboardGate()
+            combine(_ownership, _taskBrief) { ownership, taskBrief ->
+                ownership to taskBrief
+            }.collect { (_, taskBrief) ->
+                _taskActive.value = taskBrief != null
+                syncAgentWebSessionTouchLock()
                 exitAutoFullscreenIfAgentDriving()
             }
         }

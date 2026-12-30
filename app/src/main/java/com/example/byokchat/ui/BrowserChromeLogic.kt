@@ -186,8 +186,11 @@ object AgentStatus {
             (ownership == BrowserOwnership.UserDriving ||
                 ownership == BrowserOwnership.Paused) ->
             AgentStatusMode.PAUSING
-        ownership == BrowserOwnership.AgentDriving ||
-            ownership == BrowserOwnership.CheckingChanges ->
+        taskActive &&
+            (
+                ownership == BrowserOwnership.AgentDriving ||
+                    ownership == BrowserOwnership.CheckingChanges
+                ) ->
             AgentStatusMode.WORKING_WEB
         agentRunActive && taskActive -> AgentStatusMode.WORKING_WEB
         agentRunActive -> AgentStatusMode.WORKING

@@ -121,13 +121,11 @@ class WebViewDriver(
     @Volatile
     internal var agentTouchActive: Boolean = false
 
-    internal val keyboardGate = AgentKeyboardGate()
+    @Volatile
+    internal var agentWebSessionTouchLocked: Boolean = false
 
-    override fun setKeyboardLocked(locked: Boolean) =
-        setKeyboardLockedImpl(locked)
-
-    override fun onForwardedTouch() =
-        onForwardedTouchImpl()
+    override fun setAgentWebSessionTouchLocked(locked: Boolean) =
+        setAgentWebSessionTouchLockedImpl(locked)
 
     @Volatile
     internal var userMediaPauseUrl: String? = null
@@ -141,11 +139,6 @@ class WebViewDriver(
     var onAgentTap: ((Int, Int) -> Unit)? = null
 
     internal val mainHandler = Handler(Looper.getMainLooper())
-
-    internal val keyboardRestoreGeneration = AtomicInteger(0)
-
-    override fun onRealUserTap(fx: Float, fy: Float) =
-        onRealUserTapImpl(fx, fy)
 
     internal var cosmeticHandler: ScriptHandler? = null
 

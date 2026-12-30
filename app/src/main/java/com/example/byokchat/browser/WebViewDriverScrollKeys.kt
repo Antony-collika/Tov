@@ -9,7 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal suspend fun WebViewDriver.scrollImpl(direction: String, amount: Int): ScrollPosition {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     val dir = direction.lowercase()
     val vertical = dir == "up" || dir == "down"
     val sign = if (dir == "down" || dir == "right") 1 else -1
@@ -122,7 +122,7 @@ internal suspend fun WebViewDriver.dispatchMotionPath(
     sx: Float, sy: Float, ex: Float, ey: Float,
     profile: MotionSimulation.Profile,
 ) {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     agentTouchActive = true
     try {
         withContext(Dispatchers.Main) {
@@ -185,11 +185,12 @@ internal suspend fun WebViewDriver.dispatchMotionPath(
         }
     } finally {
         agentTouchActive = false
+        hideKeyboardForAgentWebSession()
     }
 }
 
 internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
-    beginAgentInput()
+    hideKeyboardForAgentWebSession()
     if (!KeyGate.isEscape(keys)) {
         val focused = runCatching { focusedField() }.getOrNull()
         if (focused?.isLocked == true) {
@@ -205,7 +206,10 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
             unquoteJsResult(evaluateJs(ENTER_SEND_JS))
         }.getOrNull()
         when (result) {
-            "submitted", "clicked-send", "sent-by-enter" -> return
+            "submitted", "clicked-send", "sent-by-enter" -> {
+                hideKeyboardForAgentWebSession()
+                return
+            }
             "no-focus" -> throw IllegalStateException(
                 "Enter did not send anything: no text field is focused. " +
                     "Click or fill the message box first, then press Enter.",
@@ -225,6 +229,7 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
         }
+        hideKeyboardForAgentWebSession()
         return
     }
     evaluateJs(
@@ -233,4 +238,5 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
             "keys" to (jsString(keys)).toString(),
         ),
     )
+    hideKeyboardForAgentWebSession()
 }

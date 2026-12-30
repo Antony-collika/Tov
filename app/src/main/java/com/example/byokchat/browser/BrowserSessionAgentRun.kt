@@ -771,38 +771,18 @@ internal fun BrowserSession.stopGuardActive(): Boolean =
     stoppedForRunKey != null &&
         (stoppedForRunKey!!.isEmpty() || stoppedForRunKey == lastAgentRunKey)
 
-internal fun BrowserSession.syncKeyboardGate() {
+internal fun BrowserSession.syncAgentWebSessionTouchLock() {
     drivers.entries.forEach { (tabId, driver) ->
-        driver.setKeyboardLocked(
-            KeyboardLockPolicy.isLocked(
-                _ownership.value,
-                tabId,
-                agentTabIdInternal,
-            ),
+        driver.setAgentWebSessionTouchLocked(
+            tabId == viewedTabIdInternal &&
+                AgentWebSessionPolicy.isAgentUsingWebOnViewedTab(
+                    taskActive = _taskBrief.value != null,
+                    ownership = _ownership.value,
+                    viewedTabId = viewedTabIdInternal,
+                    agentTabId = agentTabIdInternal,
+                ),
         )
     }
-}
-
-fun BrowserSession.onRealUserTapOnViewedTab(
-    xPx: Float,
-    yPx: Float,
-    widthPx: Int,
-    heightPx: Int,
-) {
-    val tab = viewedTab() ?: return
-    if (widthPx <= 0 || heightPx <= 0) return
-    if (KeyboardLockPolicy.isLocked(
-            _ownership.value,
-            tab.id,
-            agentTabIdInternal,
-        )
-    ) return
-    drivers[tab.id]?.onRealUserTap(xPx / widthPx, yPx / heightPx)
-}
-
-fun BrowserSession.noteForwardedTouchOnViewedTab() {
-    val tab = viewedTab() ?: return
-    drivers[tab.id]?.onForwardedTouch()
 }
 
 suspend fun BrowserSession.awaitTakeoverResumed(runKey: String): Long {
