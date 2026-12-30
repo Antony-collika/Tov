@@ -1,16 +1,22 @@
 package com.example.byokchat.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,15 +25,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.ScriptScopeLevel
-import com.example.byokchat.browser.SiteMode
-import com.example.byokchat.browser.SiteModeChoice
-import com.example.byokchat.browser.SiteModeTable
 import com.example.byokchat.browser.deleteFieldFillingRule
 import com.example.byokchat.browser.revokeSitePermissionProfile
 import com.example.byokchat.browser.saveFieldFillingRule
@@ -36,6 +44,27 @@ import com.example.byokchat.browser.updateSitePermissionProfile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+@Composable
+internal fun PermissionWhiteCard(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, PermissionBorder),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            content()
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -71,51 +100,33 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
                 ) { settingsPage = page }
             }
     }
-    BrowserSettingsCard {
-        Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                "This site permission lasts",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(30, 60, 90).forEach { days ->
-                    val selected =
-                        draft.sitePermissionDurationDays == days
-                    TextButton(
-                        onClick = {
-                            draft = draft.copy(
-                                sitePermissionDurationDays = days,
-                            )
-                            saveSettings(draft)
-                        },
-                    ) {
-                        Text(
-                            "$days days",
-                            fontWeight = if (selected) {
-                                FontWeight.Bold
-                            } else {
-                                FontWeight.Normal
-                            },
-                        )
-                    }
-                }
-            }
-            Text(
-                "Changing the duration applies to new grants " +
-                    "and to a site the next time you save its " +
-                    "permissions. Sites already granted keep " +
-                    "their current expiry. Payment, deletion " +
-                    "and transfer always ask. Password, " +
-                    "one-time-code and card fields stay locked.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            PermissionColorLegend()
-        }
+    PermissionWhiteCard {
+        Text(
+            "New site permission lasts",
+            color = PermissionInk,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        DurationPills(
+            selectedDays = draft.sitePermissionDurationDays,
+            onSelect = { days ->
+                draft = draft.copy(
+                    sitePermissionDurationDays = days,
+                )
+                saveSettings(draft)
+            },
+        )
+        Text(
+            "Balanced is selected for each new site. This " +
+                "duration applies to new sites only. Sites " +
+                "you already allowed keep their own expiry; " +
+                "change a site's own duration in Sites and " +
+                "permissions.",
+            color = PermissionMuted,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        )
+        PermissionGreyNotes(SitePermissionShortNotes)
     }
 }
 
@@ -131,13 +142,13 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
     }
     var openHost by remember { mutableStateOf<String?>(null) }
     if (profiles.isEmpty()) {
-        BrowserSettingsCard {
+        PermissionWhiteCard {
             Text(
                 "No sites yet. When the agent first opens a " +
                     "site, you choose its mode there.",
-                Modifier.padding(16.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = PermissionMuted,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
             )
         }
     }
@@ -148,140 +159,183 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
             initialMode = profile.mode,
             initialCustomLevels = profile.customLevels,
             initialIncludeSubdomains = profile.includeSubdomains,
+            initialDurationDays = profile.durationDays,
         )
-        BrowserSettingsCard {
-            Column(
-                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        PermissionWhiteCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            openHost = if (open) {
-                                null
-                            } else {
-                                profile.host
-                            }
-                        },
+                Text(
+                    profile.host,
+                    Modifier.weight(1f),
+                    color = PermissionInk,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = siteModeCardColor(profile.mode),
+                    border = BorderStroke(
+                        1.dp,
+                        siteModeBorderColor(profile.mode),
+                    ),
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            profile.host,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            profile.mode.label +
-                                if (profile.includeSubdomains) {
-                                    " · subdomains allowed"
-                                } else {
-                                    " · this host only"
-                                } +
-                                " · until " +
-                                SimpleDateFormat(
-                                    "d MMM yyyy", Locale.US,
-                                ).format(Date(profile.expiresAt)),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme
-                                .onSurfaceVariant,
-                        )
-                    }
-                    Text(if (open) "Close" else "Edit")
+                    Text(
+                        profile.mode.label,
+                        Modifier.padding(
+                            horizontal = 10.dp,
+                            vertical = 4.dp,
+                        ),
+                        color = PermissionInk,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
                 }
-                if (open) {
-                    if (choiceState.modifying) {
-                        SitePermissionModifyTable(
-                            levels = if (
-                                choiceState.selectedMode ==
-                                SiteMode.CUSTOM
-                            ) {
-                                SiteModeTable.complete(
-                                    choiceState.customLevels.orEmpty(),
-                                )
-                            } else {
-                                SiteModeTable.levels(
-                                    choiceState.selectedMode,
-                                )
-                            },
-                            onChange = { changed ->
-                                choiceState.customLevels = changed
-                                choiceState.selectedMode =
-                                    SiteModeTable.modeFor(changed)
-                                if (choiceState.selectedMode !=
-                                    SiteMode.CUSTOM
-                                ) {
-                                    choiceState.customLevels = null
-                                }
-                            },
-                        )
-                        TextButton(
-                            onClick = {
-                                choiceState.modifying = false
-                            },
-                        ) { Text("Back") }
-                    } else {
-                        SiteModeCards(
-                            selectedMode = choiceState.selectedMode,
-                            customLevels = choiceState.customLevels,
-                            onSelect = { mode ->
-                                choiceState.selectedMode = mode
-                                choiceState.customLevels = null
-                            },
-                        )
-                        TextButton(
-                            onClick = {
-                                choiceState.modifying = true
-                            },
-                        ) { Text("click here to modify") }
-                    }
+                TextButton(
+                    onClick = {
+                        openHost = if (open) null else profile.host
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) {
+                    Text(
+                        if (open) "Close" else "Edit",
+                        color = PermissionTeal,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (!open) {
+                ActionLevelChips(profile.levels)
+                PermissionColorLegend()
+                Column(
+                    verticalArrangement =
+                        Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        "Mode: ${profile.mode.label}",
+                        color = PermissionInk,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        if (profile.includeSubdomains) {
+                            "Subdomains allowed"
+                        } else {
+                            "This host only"
+                        },
+                        color = PermissionInk,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "This site lasts " +
+                            "${profile.durationDays} days",
+                        color = PermissionInk,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "Expires " + SimpleDateFormat(
+                            "d MMM yyyy", Locale.US,
+                        ).format(Date(profile.expiresAt)),
+                        color = PermissionMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            } else {
+                if (choiceState.modifying) {
+                    SitePermissionModifyContent(
+                        profile.host,
+                        choiceState,
+                    )
+                } else {
                     AlsoAllowSubdomainsRow(
+                        host = profile.host,
                         checked = choiceState.includeSubdomains,
                         onChange = {
                             choiceState.includeSubdomains = it
                         },
                     )
-                    Row(
-                        horizontalArrangement =
-                            Arrangement.spacedBy(8.dp),
+                    SiteDurationPicker(
+                        selectedDays = choiceState.durationDays,
+                        onSelect = {
+                            choiceState.durationDays = it
+                        },
+                    )
+                    SiteModeCards(
+                        selectedMode = choiceState.selectedMode,
+                        customLevels = choiceState.customLevels,
+                        onSelect = { choiceState.selectMode(it) },
+                    )
+                    PermissionColorLegend()
+                    Text(
+                        "click here to modify",
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clickable {
+                                choiceState.modifying = true
+                            }
+                            .padding(vertical = 4.dp),
+                        color = PermissionTeal,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textDecoration = TextDecoration.Underline,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            session.revokeSitePermissionProfile(
+                                profile.host,
+                            )
+                            libraryTick++
+                            openHost = null
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.5.dp, PermissionRed),
+                        colors =
+                            ButtonDefaults.outlinedButtonColors(
+                                contentColor = PermissionRed,
+                                containerColor = Color.White,
+                            ),
                     ) {
-                        Button(
-                            onClick = {
-                                session.updateSitePermissionProfile(
-                                    profile.host,
-                                    SiteModeChoice(
-                                        mode =
-                                            choiceState.selectedMode,
-                                        customLevels = if (
-                                            choiceState.selectedMode ==
-                                            SiteMode.CUSTOM
-                                        ) {
-                                            SiteModeTable.complete(
-                                                choiceState.customLevels
-                                                    .orEmpty(),
-                                            )
-                                        } else {
-                                            null
-                                        },
-                                        includeSubdomains =
-                                            choiceState
-                                                .includeSubdomains,
-                                    ),
-                                )
-                                libraryTick++
-                                openHost = null
-                            },
-                        ) { Text("Save") }
-                        TextButton(
-                            onClick = {
-                                session
-                                    .revokeSitePermissionProfile(
-                                        profile.host,
-                                    )
-                                libraryTick++
-                                openHost = null
-                            },
-                        ) { Text("Revoke") }
+                        Text(
+                            "Revoke",
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            session.updateSitePermissionProfile(
+                                profile.host,
+                                choiceState.toChoice(),
+                            )
+                            libraryTick++
+                            openHost = null
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PermissionTeal,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text(
+                            "Save",
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             }
