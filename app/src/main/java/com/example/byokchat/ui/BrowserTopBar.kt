@@ -584,12 +584,18 @@ internal fun BrowserTopBar(
                                     takeoverRemaining,
                                 )
                             }
-                        activeTool != null -> activeTool.phrase
-                        agentStatusMode == AgentStatusMode.SLEEPING ->
-                            idlePhrase
-                        else -> AgentStatus.wordAt(
-                            agentStatusMode, statusWordTick,
-                        )
+                        else -> BrowserUiText.drivingLabel(
+                            ownership,
+                            activeTab?.isAgentActive == true,
+                            taskActive,
+                        ) + when {
+                            agentStatusMode ==
+                                AgentStatusMode.SLEEPING ->
+                                " · " + idlePhrase
+                            activeTool != null ->
+                                " · " + activeTool.phrase
+                            else -> ""
+                        }
                     },
                     fontSize = 14.sp,
                     maxLines = 1,

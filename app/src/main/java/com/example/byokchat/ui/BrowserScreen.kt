@@ -480,13 +480,13 @@ fun BrowserScreen(
     var paintHealReattached by paintHealReattachedState
     LaunchedEffect(
         webView, browserResumed, browserResumeSeq,
-        webViewAttachSeq, webAreaSize, viewedVirtualHosted,
+        webViewAttachSeq, viewedVirtualHosted,
     ) {
         val wv = webView ?: return@LaunchedEffect
         if (!browserResumed) return@LaunchedEffect
         delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
         val incident = "$activeTabId|$browserResumeSeq|" +
-            "${webAreaSize.width}x${webAreaSize.height}"
+            "${webViewAttachSeq}"
         if (incident != paintHealIncident) {
             paintHealIncident = incident
             paintHealReattached = false

@@ -197,6 +197,45 @@ class BrowserUiTextTest {
     }
 
     @Test
+    fun drivingLabelNamesWhoDrivesTheViewedTab() {
+        assertEquals(
+            "Agent is driving",
+            BrowserUiText.drivingLabel(
+                BrowserOwnership.AgentDriving,
+                viewedTabIsAgentTab = true, taskActive = true,
+            ),
+        )
+        assertEquals(
+            "You're driving",
+            BrowserUiText.drivingLabel(
+                BrowserOwnership.AgentDriving,
+                viewedTabIsAgentTab = false, taskActive = true,
+            ),
+        )
+        assertEquals(
+            "You're driving",
+            BrowserUiText.drivingLabel(
+                BrowserOwnership.UserDriving,
+                viewedTabIsAgentTab = true, taskActive = true,
+            ),
+        )
+        assertEquals(
+            "You're driving",
+            BrowserUiText.drivingLabel(
+                BrowserOwnership.UserDriving,
+                viewedTabIsAgentTab = true, taskActive = false,
+            ),
+        )
+        assertEquals(
+            "You're driving",
+            BrowserUiText.drivingLabel(
+                BrowserOwnership.Paused,
+                viewedTabIsAgentTab = true, taskActive = true,
+            ),
+        )
+    }
+
+    @Test
     fun stripControlsKeyOnTabAndOwnership() {
         val ai = com.example.byokchat.browser.TabMode.AI_COLLAB
         val user = com.example.byokchat.browser.TabMode.USER

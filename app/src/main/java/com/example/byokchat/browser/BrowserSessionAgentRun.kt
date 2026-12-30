@@ -783,28 +783,6 @@ internal fun BrowserSession.syncKeyboardGate() {
     }
 }
 
-fun BrowserSession.onRealUserTapOnViewedTab(
-    xPx: Float,
-    yPx: Float,
-    widthPx: Int,
-    heightPx: Int,
-) {
-    val tab = viewedTab() ?: return
-    if (widthPx <= 0 || heightPx <= 0) return
-    if (KeyboardLockPolicy.isLocked(
-            _ownership.value,
-            tab.id,
-            agentTabIdInternal,
-        )
-    ) return
-    drivers[tab.id]?.onRealUserTap(xPx / widthPx, yPx / heightPx)
-}
-
-fun BrowserSession.noteForwardedTouchOnViewedTab() {
-    val tab = viewedTab() ?: return
-    drivers[tab.id]?.onForwardedTouch()
-}
-
 suspend fun BrowserSession.awaitTakeoverResumed(runKey: String): Long {
     val startedAt = System.currentTimeMillis()
     awaitingUser {
@@ -1135,11 +1113,13 @@ suspend fun BrowserSession.beginAgentRun(
 }
 
 fun BrowserSession.reopenAfterStop() {
-    if (_ownership.value != BrowserOwnership.Stopped) return
+    if (_ownership.value != BrowserOwnership.Stopped &&
+        !stopGuardActive()
+    ) return
     stoppedForRunKey = null
     _liveBrowserTask.value = null
     _taskBrief.value = null
-    _ownership.value = BrowserOwnership.Paused
+    _ownership.value = BrowserOwnership.UserDriving
     auditLog.log(sessionId, "reopen_after_stop", emptyMap())
 }
 
@@ -1584,7 +1564,7 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
         updateTabsFlow()
         persistSession()
     }
-    _ownership.value = BrowserOwnership.Paused
+    _ownership.value = BrowserOwnership.UserDriving
     updateTabsFlow()
     auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
     agentTab()?.let { captureStateForPersistence(it, force = true) }
