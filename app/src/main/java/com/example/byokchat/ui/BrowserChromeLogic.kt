@@ -21,7 +21,7 @@ enum class BrowserSettingsPage(val title: String) {
     TABS("Tabs"),
     DISPLAY("Display & accessibility"),
     USER_AGENT("User agent"),
-    AGENT_PERMISSIONS("Agent access & permissions"),
+    AGENT_PERMISSIONS("Agent access"),
     AGENT_SITES("Sites and permissions"),
     AGENT_FIELD_RULES("Field filling rules"),
     AGENT_DOWNLOADS("Agent downloads"),
