@@ -373,8 +373,8 @@ fun BrowserScreen(
     LaunchedEffect(activeTabId) { editingAddress = false }
     LaunchedEffect(agentUsingWebOnViewedTab) {
         if (agentUsingWebOnViewedTab) {
+            if (editingAddress) keyboard?.hide()
             editingAddress = false
-            keyboard?.hide()
         }
     }
 

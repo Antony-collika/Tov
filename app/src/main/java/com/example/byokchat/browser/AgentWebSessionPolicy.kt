@@ -15,6 +15,30 @@ object AgentWebSessionPolicy {
                     ownership == BrowserOwnership.CheckingChanges
                 )
 
+    fun shouldRequestUserKeyboardFocus(
+        agentTouchActive: Boolean,
+        touchLocked: Boolean,
+        actionDown: Boolean,
+        shown: Boolean,
+        hasAndroidFocus: Boolean,
+    ): Boolean =
+        !agentTouchActive && !touchLocked && actionDown && shown &&
+            !hasAndroidFocus
+
+    fun shouldClearAndroidFocusForAgent(
+        touchLocked: Boolean,
+        hasAndroidFocus: Boolean,
+    ): Boolean = touchLocked && hasAndroidFocus
+
+    fun shouldClearAndroidFocusAfterTouch(
+        agentTouchActive: Boolean,
+        touchLocked: Boolean,
+        actionDownOrUp: Boolean,
+        hasAndroidFocus: Boolean,
+    ): Boolean =
+        (agentTouchActive || touchLocked) && actionDownOrUp &&
+            hasAndroidFocus
+
     fun isAgentUsingWebOnViewedTab(
         taskActive: Boolean,
         ownership: BrowserOwnership,

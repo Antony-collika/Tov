@@ -75,6 +75,110 @@ class AgentWebSessionPolicyTest {
     }
 
     @Test
+    fun userTouchRequestsAndroidFocusOnlyOutsideAgentSession() {
+        assertTrue(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = false,
+                touchLocked = false,
+                actionDown = true,
+                shown = true,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = false,
+                touchLocked = true,
+                actionDown = true,
+                shown = true,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = true,
+                touchLocked = false,
+                actionDown = true,
+                shown = true,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = false,
+                touchLocked = false,
+                actionDown = false,
+                shown = true,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = false,
+                touchLocked = false,
+                actionDown = true,
+                shown = false,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldRequestUserKeyboardFocus(
+                agentTouchActive = false,
+                touchLocked = false,
+                actionDown = true,
+                shown = true,
+                hasAndroidFocus = true,
+            ),
+        )
+    }
+
+    @Test
+    fun agentSessionClearsAndroidFocusInsteadOfHidingWindowKeyboard() {
+        assertTrue(
+            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+                touchLocked = true,
+                hasAndroidFocus = true,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+                touchLocked = true,
+                hasAndroidFocus = false,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+                touchLocked = false,
+                hasAndroidFocus = true,
+            ),
+        )
+        assertTrue(
+            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
+                agentTouchActive = true,
+                touchLocked = false,
+                actionDownOrUp = true,
+                hasAndroidFocus = true,
+            ),
+        )
+        assertTrue(
+            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
+                agentTouchActive = false,
+                touchLocked = true,
+                actionDownOrUp = true,
+                hasAndroidFocus = true,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
+                agentTouchActive = false,
+                touchLocked = false,
+                actionDownOrUp = true,
+                hasAndroidFocus = true,
+            ),
+        )
+    }
+
+    @Test
     fun agentTabUnlocksWhenPausedStoppedOrUserDriving() {
         for (ownership in listOf(
             BrowserOwnership.Paused,

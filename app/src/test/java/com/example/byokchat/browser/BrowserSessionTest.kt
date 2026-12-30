@@ -1505,6 +1505,18 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `run end closes task when no exact owner run was recorded`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun(null, "chat-a")
+        session.startTask("browse")
+        session.navigate("https://example.com")
+        session.endAgentRun("main:1", AgentRunEnd.NORMAL)
+        assertEquals(BrowserOwnership.Paused, session.ownership.value)
+        assertNull(session.taskBrief.value)
+    }
+
+    @Test
     fun `browser stop notifies the runner with the driving run`() = runBlocking {
         val session = newSession()
         approveExample(session)

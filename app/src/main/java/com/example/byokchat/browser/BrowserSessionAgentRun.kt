@@ -1507,14 +1507,15 @@ suspend fun BrowserSession.startTask(taskBrief: String) {
 fun BrowserSession.endAgentRun(runKey: String?, kind: AgentRunEnd) {
     if (runKey != null && browserOwnerRunKey != null && runKey != browserOwnerRunKey &&
         _taskBrief.value != null
-    ) return
-    if (runKey != null && lastAgentRunKey != null && runKey != lastAgentRunKey &&
-        browserOwnerRunKey == null
-    ) return
+    ) {
+        syncAgentWebSessionTouchLock()
+        return
+    }
     if (_taskBrief.value == null && _ownership.value != BrowserOwnership.AgentDriving &&
         _ownership.value != BrowserOwnership.Stopped
     ) {
         if (runKey == lastAgentRunKey) lastAgentRunKey = null
+        syncAgentWebSessionTouchLock()
         return
     }
     closeBrowserTask(kind)
@@ -1565,6 +1566,7 @@ internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
         persistSession()
     }
     _ownership.value = BrowserOwnership.Paused
+    syncAgentWebSessionTouchLock()
     updateTabsFlow()
     auditLog.log(sessionId, "task_end", mapOf("kind" to kind.name))
     agentTab()?.let { captureStateForPersistence(it, force = true) }

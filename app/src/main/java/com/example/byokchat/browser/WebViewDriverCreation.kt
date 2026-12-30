@@ -120,6 +120,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
 
         override fun onViewDetachedFromWindow(view: View) = Unit
     })
+    wv.restoreUserKeyboardFocusability()
     wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
     wv.keepWindowVisible = backgroundKeepVisible
     with(wv.settings) {
@@ -148,6 +149,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
     applyMutedAutoplay(wv)
     applyAutoRunScripts(wv)
     wv.setOnTouchListener { _, event ->
+        onUserWebTouch(event)
         if (!agentTouchActive && event.actionMasked == MotionEvent.ACTION_DOWN) {
             lastUserTouchAtMs = System.currentTimeMillis()
         }

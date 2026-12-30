@@ -79,7 +79,7 @@ internal fun WebViewDriver.prepareReclaimFromPark() {
     parkedForPlayback = false
     webView?.let { wv ->
         wv.alpha = 1f
-        wv.isFocusable = true
+        wv.restoreUserKeyboardFocusability()
         wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 }
@@ -91,6 +91,6 @@ internal fun WebViewDriver.unparkForPlayback() {
     (wv.parent as? ViewGroup)?.removeView(wv)
     wv.alpha = 1f
     restoreWebViewFullFrame(wv)
-    wv.isFocusable = true
+    wv.restoreUserKeyboardFocusability()
     wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 }

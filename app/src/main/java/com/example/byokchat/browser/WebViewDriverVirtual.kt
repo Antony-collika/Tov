@@ -45,6 +45,7 @@ internal fun WebViewDriver.releaseVirtualScreenImpl() {
             wv.pivotY = virtualOriginalPivotY
             wv.alpha = virtualOriginalAlpha
             wv.isFocusable = virtualOriginalFocusable
+            if (virtualOriginalFocusable) wv.isFocusableInTouchMode = true
             wv.importantForAccessibility = virtualOriginalAccessibility
             val originalMargins =
                 originalLayoutParams as? ViewGroup.MarginLayoutParams
