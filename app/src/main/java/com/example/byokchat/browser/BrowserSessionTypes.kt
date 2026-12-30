@@ -158,19 +158,18 @@ data class ScriptApprovalRequest(
 
 data class SiteApprovalRequest(
     val host: String,
-    val initialMode: SiteMode = SiteMode.BALANCED,
+    val initialDurationDays: Int =
+        SitePermissionProfiles.DEFAULT_DURATION_DAYS,
     val expired: Boolean = false,
     val result: CompletableDeferred<SiteModeChoice?> =
         CompletableDeferred(),
 )
 
 data class AgentWebOnboardingChoice(
-    val mode: SiteMode,
     val durationDays: Int,
 )
 
 data class AgentWebOnboardingRequest(
-    val initialMode: SiteMode = SiteMode.BALANCED,
     val initialDurationDays: Int =
         SitePermissionProfiles.DEFAULT_DURATION_DAYS,
     val result: CompletableDeferred<AgentWebOnboardingChoice?> =

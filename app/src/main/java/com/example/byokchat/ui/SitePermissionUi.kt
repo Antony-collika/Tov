@@ -528,18 +528,16 @@ fun SiteModeChoiceDialog(
 }
 
 class AgentWebOnboardingState(
-    initialMode: SiteMode,
     initialDurationDays: Int,
 ) {
     var step by mutableStateOf(0)
-    var selectedMode by mutableStateOf(initialMode)
     var durationDays by mutableStateOf(initialDurationDays)
 }
 
 @Composable
 fun AgentWebOnboardingDialog(
     state: AgentWebOnboardingState,
-    onDone: (SiteMode, Int) -> Unit,
+    onDone: (Int) -> Unit,
     onSkip: () -> Unit,
     onMinimize: () -> Unit,
 ) {
@@ -598,14 +596,10 @@ fun AgentWebOnboardingDialog(
                     }
                     1 -> {
                         Text(
-                            "Default mode for new sites",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        SiteModeCards(
-                            selectedMode = state.selectedMode,
-                            customLevels = null,
-                            onSelect = { state.selectedMode = it },
+                            "Balanced is selected for each new " +
+                                "site. You can change it for " +
+                                "each site.",
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                         Text(
                             "This site permission lasts",
@@ -681,7 +675,7 @@ fun AgentWebOnboardingDialog(
                     if (state.step < 2) {
                         state.step += 1
                     } else {
-                        onDone(state.selectedMode, state.durationDays)
+                        onDone(state.durationDays)
                     }
                 },
             ) {

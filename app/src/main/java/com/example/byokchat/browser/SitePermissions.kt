@@ -8,6 +8,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
@@ -100,6 +101,8 @@ data class SitePermissionProfile(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val expiresAt: Long = 0L,
+    val durationDays: Int =
+        SitePermissionProfiles.DEFAULT_DURATION_DAYS,
 ) {
     val levels: Map<SiteAction, PermissionLevel>
         get() = if (mode == SiteMode.CUSTOM) {
@@ -131,6 +134,7 @@ data class SiteModeChoice(
     val mode: SiteMode,
     val customLevels: Map<SiteAction, PermissionLevel>? = null,
     val includeSubdomains: Boolean = true,
+    val durationDays: Int? = null,
 ) {
     val levels: Map<SiteAction, PermissionLevel>
         get() = if (mode == SiteMode.CUSTOM) {
@@ -150,6 +154,15 @@ object SitePermissionProfiles {
     fun expiryFrom(now: Long, durationDays: Int): Long =
         now + normalizeDurationDays(durationDays).toLong() *
             24L * 60L * 60L * 1000L
+
+    fun inferDurationDays(updatedAt: Long, expiresAt: Long): Int {
+        if (updatedAt <= 0L || expiresAt <= updatedAt) {
+            return DEFAULT_DURATION_DAYS
+        }
+        val spanDays =
+            (expiresAt - updatedAt).toDouble() / 86_400_000.0
+        return DURATION_DAYS.minBy { kotlin.math.abs(it - spanDays) }
+    }
 
     fun find(
         profiles: List<SitePermissionProfile>,
@@ -187,6 +200,10 @@ object SitePermissionProfiles {
                     put("createdAt", profile.createdAt)
                     put("updatedAt", profile.updatedAt)
                     put("expiresAt", profile.expiresAt)
+                    put(
+                        "durationDays",
+                        normalizeDurationDays(profile.durationDays),
+                    )
                     if (profile.mode == SiteMode.CUSTOM) {
                         put("levels", buildJsonObject {
                             profile.levels.forEach { (action, level) ->
@@ -223,6 +240,14 @@ object SitePermissionProfiles {
             } else {
                 null
             }
+            val createdAt = (obj["createdAt"] as? JsonPrimitive)
+                ?.longOrNull ?: 0L
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)
+                ?.longOrNull ?: 0L
+            val expiresAt = (obj["expiresAt"] as? JsonPrimitive)
+                ?.longOrNull ?: 0L
+            val storedDuration =
+                (obj["durationDays"] as? JsonPrimitive)?.intOrNull
             SitePermissionProfile(
                 host = host,
                 mode = mode,
@@ -230,12 +255,14 @@ object SitePermissionProfiles {
                 includeSubdomains =
                     (obj["includeSubdomains"] as? JsonPrimitive)
                         ?.booleanOrNull ?: true,
-                createdAt = (obj["createdAt"] as? JsonPrimitive)
-                    ?.longOrNull ?: 0L,
-                updatedAt = (obj["updatedAt"] as? JsonPrimitive)
-                    ?.longOrNull ?: 0L,
-                expiresAt = (obj["expiresAt"] as? JsonPrimitive)
-                    ?.longOrNull ?: 0L,
+                createdAt = createdAt,
+                updatedAt = updatedAt,
+                expiresAt = expiresAt,
+                durationDays = if (storedDuration != null) {
+                    normalizeDurationDays(storedDuration)
+                } else {
+                    inferDurationDays(updatedAt, expiresAt)
+                },
             )
         }.sortedBy { it.host }
     }

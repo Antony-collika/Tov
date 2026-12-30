@@ -77,19 +77,6 @@ internal fun ColumnScope.BrowserAgentPermissionsSettingsPage(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                "Default mode for new sites",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            SiteModeCards(
-                selectedMode = draft.defaultSiteMode,
-                customLevels = null,
-                onSelect = { mode ->
-                    draft = draft.copy(defaultSiteMode = mode)
-                    saveSettings(draft)
-                },
-            )
-            Text(
                 "This site permission lasts",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,

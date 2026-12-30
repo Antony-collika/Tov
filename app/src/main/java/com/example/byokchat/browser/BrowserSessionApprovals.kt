@@ -417,6 +417,10 @@ fun BrowserSession.updateSitePermissionProfile(
 ): SitePermissionProfile {
     val now = System.currentTimeMillis()
     val existing = siteProfileFor(host, includeExpired = true)
+    val durationDays = SitePermissionProfiles.normalizeDurationDays(
+        choice.durationDays ?: existing?.durationDays
+            ?: browserSettings().sitePermissionDurationDays,
+    )
     val profile = SitePermissionProfile(
         host = HostFamily.bare(normalizeBrowserHost(host)),
         mode = choice.mode,
@@ -429,8 +433,9 @@ fun BrowserSession.updateSitePermissionProfile(
         createdAt = existing?.createdAt?.takeIf { it > 0 } ?: now,
         updatedAt = now,
         expiresAt = SitePermissionProfiles.expiryFrom(
-            now, browserSettings().sitePermissionDurationDays,
+            now, durationDays,
         ),
+        durationDays = durationDays,
     )
     saveSitePermissionProfile(profile)
     turnGrants.grant(
@@ -496,7 +501,6 @@ suspend fun BrowserSession.ensureAgentWebOnboarding() {
                 return@withLock null
             }
             val req = AgentWebOnboardingRequest(
-                initialMode = settings.defaultSiteMode,
                 initialDurationDays =
                     settings.sitePermissionDurationDays,
             )
@@ -520,7 +524,6 @@ suspend fun BrowserSession.ensureAgentWebOnboarding() {
         store?.saveSettings(
             current.copy(
                 agentWebOnboardingDone = true,
-                defaultSiteMode = choice.mode,
                 sitePermissionDurationDays =
                     SitePermissionProfiles.normalizeDurationDays(
                         choice.durationDays,
@@ -564,7 +567,11 @@ internal suspend fun BrowserSession.requestSiteModeChoice(
             }
             val req = SiteApprovalRequest(
                 host = host,
-                initialMode = browserSettings().defaultSiteMode,
+                initialDurationDays =
+                    siteProfileFor(host, includeExpired = true)
+                        ?.durationDays
+                        ?: browserSettings()
+                            .sitePermissionDurationDays,
                 expired = expired,
             )
             _pendingSiteApproval.value = req

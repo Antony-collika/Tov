@@ -919,9 +919,6 @@ class BrowserStore(context: Context) : UserScriptStore {
                 defaults.quickBatchActionEnabled,
             ),
             privacyMode = PrivacyMode.fromName(o.optString("privacyMode")),
-            defaultSiteMode = SiteMode.fromName(
-                o.optString("defaultSiteMode"),
-            )?.takeIf { it != SiteMode.CUSTOM } ?: defaults.defaultSiteMode,
             sitePermissionDurationDays =
                 SitePermissionProfiles.normalizeDurationDays(
                     o.optInt(
@@ -988,7 +985,6 @@ class BrowserStore(context: Context) : UserScriptStore {
             )
             .put("quickBatchActionEnabled", s.quickBatchActionEnabled)
             .put("privacyMode", s.privacyMode.name)
-            .put("defaultSiteMode", s.defaultSiteMode.name)
             .put(
                 "sitePermissionDurationDays",
                 SitePermissionProfiles.normalizeDurationDays(

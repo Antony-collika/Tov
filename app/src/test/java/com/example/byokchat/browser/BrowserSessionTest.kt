@@ -807,6 +807,41 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `site profile keeps its own duration`() {
+        val session = newSession()
+        session.markAgentWebOnboardingDone()
+        val day = 24L * 60 * 60 * 1000
+        val chosen = session.updateSitePermissionProfile(
+            "example.com",
+            SiteModeChoice(
+                mode = SiteMode.BALANCED,
+                includeSubdomains = true,
+                durationDays = 90,
+            ),
+        )
+        assertEquals(90, chosen.durationDays)
+        assertEquals(90 * day, chosen.expiresAt - chosen.updatedAt)
+        val kept = session.updateSitePermissionProfile(
+            "example.com",
+            SiteModeChoice(
+                mode = SiteMode.STRICT,
+                includeSubdomains = false,
+            ),
+        )
+        assertEquals(90, kept.durationDays)
+        assertEquals(90 * day, kept.expiresAt - kept.updatedAt)
+        val fresh = session.updateSitePermissionProfile(
+            "other.example",
+            SiteModeChoice(
+                mode = SiteMode.BALANCED,
+                includeSubdomains = true,
+            ),
+        )
+        assertEquals(30, fresh.durationDays)
+        assertEquals(30 * day, fresh.expiresAt - fresh.updatedAt)
+    }
+
+    @Test
     fun `site approval denied navigates nowhere`() = runBlocking {
         val session = newSession()
         session.startTask("browse")

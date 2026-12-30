@@ -281,7 +281,6 @@ data class BrowserSettings(
     val autoScreenshotRechecks: Int = 1,
     val quickBatchActionEnabled: Boolean = false,
     val privacyMode: PrivacyMode = PrivacyMode.NORMAL,
-    val defaultSiteMode: SiteMode = SiteMode.BALANCED,
     val sitePermissionDurationDays: Int = SitePermissionProfiles.DEFAULT_DURATION_DAYS,
     val agentWebOnboardingDone: Boolean = false,
     val offerToSavePasswords: Boolean = true,

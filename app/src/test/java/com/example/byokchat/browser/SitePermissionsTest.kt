@@ -178,6 +178,46 @@ class SitePermissionsTest {
     }
 
     @Test
+    fun profileRoundTripKeepsOwnDuration() {
+        val profile = SitePermissionProfile(
+            host = "example.com",
+            mode = SiteMode.BALANCED,
+            createdAt = 1_000L,
+            updatedAt = 1_000L,
+            expiresAt = SitePermissionProfiles.expiryFrom(1_000L, 90),
+            durationDays = 90,
+        )
+        val decoded = SitePermissionProfiles.decode(
+            SitePermissionProfiles.encode(listOf(profile)),
+        ).single()
+        assertEquals(90, decoded.durationDays)
+        assertEquals(profile.expiresAt, decoded.expiresAt)
+    }
+
+    @Test
+    fun legacyProfileInfersNearestDuration() {
+        val day = 24L * 60 * 60 * 1000
+        fun legacy(spanDays: Long): Int =
+            SitePermissionProfiles.decode(
+                "[{\"host\":\"example.com\",\"mode\":\"BALANCED\"," +
+                    "\"includeSubdomains\":true,\"createdAt\":1000," +
+                    "\"updatedAt\":1000,\"expiresAt\":" +
+                    (1_000L + spanDays * day) + "}]",
+            ).single().durationDays
+        assertEquals(30, legacy(29))
+        assertEquals(60, legacy(58))
+        assertEquals(90, legacy(91))
+        assertEquals(
+            30,
+            SitePermissionProfiles.inferDurationDays(0L, 0L),
+        )
+        assertEquals(
+            30,
+            SitePermissionProfiles.inferDurationDays(5_000L, 4_000L),
+        )
+    }
+
+    @Test
     fun fixedAskOnlyPaymentDeletionTransfer() {
         fun ctx(label: String) = ActionContext(
             host = "shop.example",

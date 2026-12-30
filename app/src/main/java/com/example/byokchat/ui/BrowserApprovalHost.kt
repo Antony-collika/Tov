@@ -160,9 +160,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
 
     pendingOnboarding?.let { req ->
         val onboardingState = remember(req) {
-            AgentWebOnboardingState(
-                req.initialMode, req.initialDurationDays,
-            )
+            AgentWebOnboardingState(req.initialDurationDays)
         }
         MinimizableApproval(
             id = "onboarding-${System.identityHashCode(req)}",
@@ -171,9 +169,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
         ) { minimize ->
             AgentWebOnboardingDialog(
                 state = onboardingState,
-                onDone = { mode, days ->
+                onDone = { days ->
                     session.resolveOnboarding(
-                        AgentWebOnboardingChoice(mode, days),
+                        AgentWebOnboardingChoice(days),
                     )
                 },
                 onSkip = { session.resolveOnboarding(null) },
@@ -185,7 +183,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
     pendingSite?.let { req ->
         val choiceState = rememberSiteModeChoiceState(
             key = req,
-            initialMode = req.initialMode,
+            initialMode = com.example.byokchat.browser.SiteMode.BALANCED,
             initialCustomLevels = null,
             initialIncludeSubdomains = true,
         )
