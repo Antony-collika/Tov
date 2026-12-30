@@ -243,6 +243,26 @@ internal fun ColumnScope.BrowserAgentSitesSettingsPage(
                         fontSize = 13.sp,
                     )
                 }
+                OutlinedButton(
+                    onClick = {
+                        session.revokeSitePermissionProfile(
+                            profile.host,
+                        )
+                        libraryTick++
+                    },
+                    modifier = Modifier.heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.5.dp, PermissionRed),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = PermissionRed,
+                        containerColor = Color.White,
+                    ),
+                ) {
+                    Text(
+                        "Revoke",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             } else {
                 if (choiceState.modifying) {
                     SitePermissionModifyContent(

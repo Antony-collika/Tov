@@ -112,43 +112,44 @@ internal fun siteModeCardColor(mode: SiteMode): Color =
         SiteMode.CUSTOM -> Color(0xFFE6F4F1)
     }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ActionLevelChip(
+    action: SiteAction,
+    level: PermissionLevel,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = permissionLevelChipColor(level),
+    ) {
+        Text(
+            action.label,
+            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            color = permissionLevelTextColor(level),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ActionLevelChips(
     levels: Map<SiteAction, PermissionLevel>,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SiteAction.entries.chunked(4).forEach { row ->
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                row.forEach { action ->
-                    val level = levels.getValue(action)
-                    Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(999.dp),
-                        color = permissionLevelChipColor(level),
-                    ) {
-                        Text(
-                            action.label,
-                            Modifier.padding(
-                                horizontal = 4.dp,
-                                vertical = 5.dp,
-                            ),
-                            color = permissionLevelTextColor(level),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-            }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SiteAction.entries.forEach { action ->
+            ActionLevelChip(action, levels.getValue(action))
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SiteModeCards(
     selectedMode: SiteMode,
@@ -191,18 +192,25 @@ fun SiteModeCards(
                     },
                 ),
             ) {
-                Column(
+                FlowRow(
                     Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Text(
                         shownMode.label,
+                        Modifier.padding(end = 4.dp, top = 2.dp),
                         color = PermissionInk,
-                        fontSize = 17.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                     )
-                    ActionLevelChips(levels)
+                    SiteAction.entries.forEach { action ->
+                        ActionLevelChip(
+                            action,
+                            levels.getValue(action),
+                        )
+                    }
                 }
             }
         }
@@ -278,7 +286,8 @@ fun AlsoAllowSubdomainsRow(
                     "e.g. checkout.$host",
                     color = PermissionMuted,
                     fontSize = 13.sp,
-                    maxLines = 1,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
                 )
             }
         }
@@ -921,10 +930,6 @@ fun SiteModeChoiceDialog(
                 onSelect = { state.selectMode(it) },
             )
             PermissionColorLegend()
-            SiteDurationPicker(
-                selectedDays = state.durationDays,
-                onSelect = { state.durationDays = it },
-            )
             Text(
                 "click here to modify",
                 Modifier
