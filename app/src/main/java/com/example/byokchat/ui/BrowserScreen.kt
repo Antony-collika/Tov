@@ -62,6 +62,7 @@ import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BlankBrowserHealPolicy
+import com.example.byokchat.browser.BlankBrowserHealTracker
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.DeviceOrientation
@@ -492,10 +493,7 @@ fun BrowserScreen(
     var dragEnd by dragEndState
     val webAreaSizeState = remember { mutableStateOf(IntSize.Zero) }
     var webAreaSize by webAreaSizeState
-    val paintHealIncidentState = remember { mutableStateOf("") }
-    var paintHealIncident by paintHealIncidentState
-    val paintHealReattachedState = remember { mutableStateOf(false) }
-    var paintHealReattached by paintHealReattachedState
+    val paintHealTracker = remember { BlankBrowserHealTracker() }
     LaunchedEffect(
         webView, activeTabId, browserResumeSeq,
         webViewAttachSeq,
@@ -503,15 +501,11 @@ fun BrowserScreen(
         val wv = webView ?: return@LaunchedEffect
         if (!browserResumed) return@LaunchedEffect
         delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
-        val incident = BlankBrowserHealPolicy.incidentKey(
+        val incident = paintHealTracker.onCheck(
             activeTabId,
             browserResumeSeq,
             webViewAttachSeq,
         )
-        if (incident != paintHealIncident) {
-            paintHealIncident = incident
-            paintHealReattached = false
-        }
         suspend fun confirmPaint(): Boolean {
             if (!BlankBrowserHealPolicy.shouldCheck(
                     browserResumed = browserResumed,
@@ -551,7 +545,7 @@ fun BrowserScreen(
             when (BlankBrowserHealPolicy.nextStep(
                 confirmed = confirmed,
                 repaintTried = repaintTried,
-                reattachTried = paintHealReattached,
+                reattachTried = paintHealTracker.reattachTried,
             )) {
                 BlankBrowserHealPolicy.Step.CONFIRMED -> return@LaunchedEffect
                 BlankBrowserHealPolicy.Step.REPAINT -> {
@@ -559,7 +553,7 @@ fun BrowserScreen(
                     session.logBlankBrowserHeal("repaint", incident)
                 }
                 BlankBrowserHealPolicy.Step.REATTACH -> {
-                    paintHealReattached = true
+                    paintHealTracker.onHealReattach(webViewAttachSeq)
                     session.logBlankBrowserHeal("reattach", incident)
                     webViewHealTick++
                     return@LaunchedEffect

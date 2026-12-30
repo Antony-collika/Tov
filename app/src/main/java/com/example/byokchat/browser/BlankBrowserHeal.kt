@@ -23,8 +23,7 @@ object BlankBrowserHealPolicy {
     fun incidentKey(
         tabId: String?,
         resumeSeq: Int,
-        attachSeq: Int,
-    ): String = "$tabId|$resumeSeq|$attachSeq"
+    ): String = "$tabId|$resumeSeq"
 
     fun shouldCheck(
         browserResumed: Boolean,
@@ -35,4 +34,46 @@ object BlankBrowserHealPolicy {
         virtualHosted: Boolean,
     ): Boolean = browserResumed && attached && shown &&
         widthPx > 0 && heightPx > 0 && !virtualHosted
+}
+
+class BlankBrowserHealTracker {
+    var reattachTried: Boolean = false
+        private set
+
+    private var incident: String? = null
+    private var seenAttachSeq: Int? = null
+    private var healAttachSeq: Int? = null
+
+    fun onCheck(
+        tabId: String?,
+        resumeSeq: Int,
+        attachSeq: Int,
+    ): String {
+        val current = BlankBrowserHealPolicy.incidentKey(
+            tabId,
+            resumeSeq,
+        )
+        val healAttach = healAttachSeq
+        when {
+            current != incident -> {
+                reattachTried = false
+                healAttachSeq = null
+            }
+            attachSeq == seenAttachSeq -> Unit
+            healAttach != null && attachSeq >= healAttach ->
+                healAttachSeq = null
+            else -> {
+                reattachTried = false
+                healAttachSeq = null
+            }
+        }
+        incident = current
+        seenAttachSeq = attachSeq
+        return current
+    }
+
+    fun onHealReattach(attachSeq: Int) {
+        reattachTried = true
+        healAttachSeq = attachSeq + 1
+    }
 }
