@@ -65,6 +65,7 @@ import com.example.byokchat.browser.resolveSiteApproval
 import com.example.byokchat.browser.resolveOnboarding
 import com.example.byokchat.browser.resolveLoginOffer
 import com.example.byokchat.browser.AgentWebOnboardingChoice
+import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.resolveUserScriptApproval
 
 internal val AgentPromptDialogProperties = DialogProperties(
@@ -186,6 +187,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             initialMode = com.example.byokchat.browser.SiteMode.BALANCED,
             initialCustomLevels = null,
             initialIncludeSubdomains = true,
+            initialDurationDays = req.initialDurationDays,
         )
         MinimizableApproval(
             id = "site-${System.identityHashCode(req)}",
@@ -195,11 +197,17 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             SiteModeChoiceDialog(
                 host = req.host,
                 state = choiceState,
-                confirmLabel = "Use this mode",
-                denyLabel = "Don't allow",
+                confirmLabel = null,
+                denyLabel = "Deny access",
                 onConfirm = { session.resolveSiteApproval(it) },
                 onDeny = { session.resolveSiteApproval(null) },
                 onMinimize = minimize,
+                subheading = if (req.expired) {
+                    "Your previous permission expired. " +
+                        "Manage permissions on this site"
+                } else {
+                    "Manage permissions on this site"
+                },
             )
         }
     }
@@ -213,6 +221,9 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
             initialCustomLevels = current?.customLevels,
             initialIncludeSubdomains =
                 current?.includeSubdomains ?: true,
+            initialDurationDays = current?.durationDays
+                ?: session.browserSettings()
+                    .sitePermissionDurationDays,
         )
         MinimizableApproval(
             id = "login-${System.identityHashCode(req)}",
@@ -224,6 +235,7 @@ fun BrowserApprovalHost(onOpenBrowser: () -> Unit = {}) {
                 state = choiceState,
                 confirmLabel = "Save",
                 denyLabel = "Keep current",
+                heading = "Permissions for ${req.host}",
                 onConfirm = { session.resolveLoginOffer(it) },
                 onDeny = { session.resolveLoginOffer(null) },
                 onMinimize = minimize,
