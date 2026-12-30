@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -71,6 +72,8 @@ import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.isViewedWebViewVirtualHosted
 import com.example.byokchat.browser.logBlankBrowserHeal
+import com.example.byokchat.browser.noteForwardedTouchOnViewedTab
+import com.example.byokchat.browser.onRealUserTapOnViewedTab
 import com.example.byokchat.browser.parkWebViewForPlayback
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -153,21 +156,69 @@ internal fun ColumnScope.BrowserWebArea(
     var shortcutTick by shortcutTickState
     var shortcutDraft by shortcutDraftState
     var shortcutMenuFor by shortcutMenuForState
-    val loadingNow = androidx.compose.runtime
-        .rememberUpdatedState(activeTab?.loading == true)
+    val realTapEnabled by rememberUpdatedState(
+        !agentDrivingViewedTab && !selecting && !capturing,
+    )
     Box(
     Modifier.weight(1f).fillMaxWidth()
         .onSizeChanged { webAreaSize = it }
-        .pointerInput(pullEnabled, webView, pullThresholdPx) {
+        .pointerInput(webView) {
+            awaitPointerEventScope {
+                while (true) {
+                    val downEvent = awaitPointerEvent(
+                        PointerEventPass.Initial,
+                    )
+                    val down = downEvent.changes
+                        .firstOrNull { it.changedToDown() }
+                        ?: continue
+                    val downPos = down.position
+                    val downTime = down.uptimeMillis
+                    var maxDistance = 0f
+                    var upPos: Offset? = null
+                    var upTime = 0L
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            PointerEventPass.Initial,
+                        )
+                        val change = event.changes
+                            .firstOrNull { it.id == down.id }
+                            ?: break
+                        maxDistance = maxOf(
+                            maxDistance,
+                            (change.position - downPos).getDistance(),
+                        )
+                        if (change.changedToUp()) {
+                            upPos = change.position
+                            upTime = change.uptimeMillis
+                            break
+                        }
+                        if (!change.pressed) break
+                    }
+                    val up = upPos
+                    if (up != null && realTapEnabled &&
+                        maxDistance <= viewConfiguration.touchSlop * 2 &&
+                        upTime - downTime < 600
+                    ) {
+                        session.onRealUserTapOnViewedTab(
+                            up.x,
+                            up.y,
+                            size.width,
+                            size.height,
+                        )
+                    }
+                }
+            }
+        }
+        .pointerInput(pullEnabled, webView, activeTab?.loading) {
             if (!pullEnabled) {
                 pullDyPx = 0f
                 return@pointerInput
             }
             val wv = webView ?: return@pointerInput
-            val gesture = PullToReloadGesture(pullThresholdPx)
-            var checkSeq = 0
             awaitPointerEventScope {
-                var tracking = false
+                var downPos: Offset? = null
+                var startedAtTop = false
+                var scrolledDuring = false
                 while (true) {
                     val event = awaitPointerEvent(
                         PointerEventPass.Initial,
@@ -178,73 +229,60 @@ internal fun ColumnScope.BrowserWebArea(
                         ?: continue
                     when {
                         pressed.size > 1 -> {
-                            tracking = false
-                            checkSeq++
-                            gesture.cancel()
+                            downPos = null
                             pullDyPx = 0f
                         }
                         change.changedToDown() -> {
-                            tracking = true
-                            gesture.onDown(
-                                change.position.x,
-                                change.position.y,
-                                change.uptimeMillis,
-                                mainFrameAtTop = wv.scrollY <= 0,
-                            )
+                            downPos = change.position
+                            startedAtTop = wv.scrollY <= 0
+                            scrolledDuring = false
                             pullDyPx = 0f
-                            if (wv.scrollY <= 0 &&
-                                wv.width > 0 && wv.height > 0
+                        }
+                        downPos != null && change.pressed -> {
+                            if (wv.scrollY > 0) {
+                                scrolledDuring = true
+                            }
+                            val dy = change.position.y -
+                                downPos!!.y
+                            pullDyPx = if (
+                                startedAtTop &&
+                                !scrolledDuring && dy > 0f
                             ) {
-                                val seq = ++checkSeq
-                                val fx = change.position.x / wv.width
-                                val fy = change.position.y / wv.height
-                                runCatching {
-                                    wv.evaluateJavascript(
-                                        com.example.byokchat.browser
-                                            .JsAssets.fill(
-                                                "js/pull-scroll-check.js",
-                                                "fx" to fx.toString(),
-                                                "fy" to fy.toString(),
-                                            ),
-                                    ) { raw ->
-                                        if (seq == checkSeq) {
-                                            gesture.onScrollCheckResult(
-                                                raw?.trim() ==
-                                                    "\"top\"",
-                                            )
-                                            pullDyPx =
-                                                gesture.displayDyPx
-                                        }
-                                    }
-                                }
+                                dy
+                            } else {
+                                0f
                             }
                         }
-                        tracking && change.pressed -> {
-                            gesture.onMove(
-                                change.position.x,
-                                change.position.y,
-                                pageScrolled = wv.scrollY > 0,
-                            )
-                            pullDyPx = gesture.displayDyPx
-                        }
-                        tracking && change.changedToUp() -> {
-                            checkSeq++
-                            if (gesture.onUp(
-                                    change.position.x,
-                                    change.position.y,
-                                    change.uptimeMillis,
-                                    loading = loadingNow.value,
-                                )
+                        downPos != null &&
+                            change.changedToUp() -> {
+                            val dy = change.position.y -
+                                downPos!!.y
+                            val dx = change.position.x -
+                                downPos!!.x
+                            if (PullToReloadPolicy
+                                    .shouldReload(
+                                        pullDyPx = dy,
+                                        pullDxPx = dx,
+                                        thresholdPx =
+                                            pullThresholdPx,
+                                        startedAtTop =
+                                            startedAtTop,
+                                        pageScrolledDuringPull =
+                                            scrolledDuring ||
+                                            wv.scrollY > 0,
+                                        loading =
+                                            activeTab
+                                                ?.loading ==
+                                                true,
+                                    )
                             ) {
                                 reloadOrStop()
                             }
-                            tracking = false
+                            downPos = null
                             pullDyPx = 0f
                         }
                         !change.pressed -> {
-                            tracking = false
-                            checkSeq++
-                            gesture.cancel()
+                            downPos = null
                             pullDyPx = 0f
                         }
                     }
@@ -404,6 +442,7 @@ internal fun ColumnScope.BrowserWebArea(
                                     if (!forwarding) {
                                         forwarding = true
                                         pinch = true
+                                        session.noteForwardedTouchOnViewedTab()
                                         val first = pressed.first()
                                         dispatchTouch(
                                             wv, MotionEvent.ACTION_DOWN,
@@ -461,6 +500,7 @@ internal fun ColumnScope.BrowserWebArea(
                                     viewConfiguration.touchSlop
                                 ) {
                                     forwarding = true
+                                    session.noteForwardedTouchOnViewedTab()
                                     dispatchTouch(
                                         wv, MotionEvent.ACTION_DOWN,
                                         downTime, downTime, downPos,

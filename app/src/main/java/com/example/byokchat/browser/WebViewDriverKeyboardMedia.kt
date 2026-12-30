@@ -6,25 +6,15 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 
 internal fun WebViewDriver.beginAgentInput() {
-    if (keyboardGate.isLocked()) hideKeyboardForAgent()
+    if (keyboardGate.beginAgentAction()) hideKeyboardForAgent()
 }
 
 internal fun WebViewDriver.setKeyboardLockedImpl(locked: Boolean) {
-    val wasLocked = keyboardGate.isLocked()
     if (keyboardGate.setLocked(locked)) hideKeyboardForAgent()
-    if (wasLocked && !locked) restartInputAfterUnlock()
 }
 
-internal fun WebViewDriver.restartInputAfterUnlock() {
-    mainHandler.post {
-        runCatching {
-            val wv = webView ?: return@post
-            if (!wv.isFocused) return@post
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
-                as? InputMethodManager
-            imm?.restartInput(wv)
-        }
-    }
+internal fun WebViewDriver.onForwardedTouchImpl() {
+    keyboardGate.onForwardedTouch()
 }
 
 internal fun WebViewDriver.hideKeyboardForAgent() {
@@ -36,6 +26,51 @@ internal fun WebViewDriver.hideKeyboardForAgent() {
             imm?.hideSoftInputFromWindow(wv.windowToken, 0)
         }
     }
+}
+
+internal fun WebViewDriver.onRealUserTapImpl(fx: Float, fy: Float) {
+    if (!keyboardGate.onRealUserTouch()) return
+    val wv = webView ?: return
+    val generation = keyboardRestoreGeneration.incrementAndGet()
+    restoreKeyboardAttempt(wv, fx, fy, generation, attempt = 0)
+}
+
+internal fun WebViewDriver.restoreKeyboardAttempt(
+    wv: WebView,
+    fx: Float,
+    fy: Float,
+    generation: Int,
+    attempt: Int,
+) {
+    mainHandler.postDelayed({
+        if (generation != keyboardRestoreGeneration.get()) return@postDelayed
+        if (keyboardGate.isSuppressed()) return@postDelayed
+        runCatching {
+            wv.evaluateJavascript(EditableHit.js(fx, fy)) { raw ->
+                if (generation != keyboardRestoreGeneration.get()) {
+                    return@evaluateJavascript
+                }
+                if (keyboardGate.isSuppressed()) {
+                    return@evaluateJavascript
+                }
+                if (unquoteJsResult(raw ?: "") == "editable") {
+                    runCatching {
+                        wv.requestFocus()
+                        val imm = wv.context
+                            .getSystemService(Context.INPUT_METHOD_SERVICE)
+                            as? InputMethodManager
+                        imm?.restartInput(wv)
+                        imm?.showSoftInput(
+                            wv,
+                            InputMethodManager.SHOW_IMPLICIT,
+                        )
+                    }
+                } else if (attempt == 0) {
+                    restoreKeyboardAttempt(wv, fx, fy, generation, 1)
+                }
+            }
+        }
+    }, if (attempt == 0) 90L else 230L)
 }
 
 internal fun WebViewDriver.trackUserMediaTouch(event: MotionEvent) {

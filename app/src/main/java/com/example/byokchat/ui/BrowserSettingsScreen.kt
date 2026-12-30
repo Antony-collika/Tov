@@ -350,69 +350,6 @@ internal fun BrowserSettingsOverlay(
                                         }
                                     }
                                 }
-                                SectionTitle("Diagnostics")
-                                BrowserSettingsCard {
-                                    val webViewPackage = runCatching {
-                                        androidx.webkit.WebViewCompat
-                                            .getCurrentWebViewPackage(context)
-                                    }.getOrNull()
-                                    val diagnosticLines =
-                                        com.example.byokchat.browser
-                                            .WebViewDiagnostics.lines(
-                                                webViewPackage =
-                                                    webViewPackage
-                                                        ?.packageName,
-                                                webViewVersion =
-                                                    webViewPackage
-                                                        ?.versionName,
-                                                defaultUserAgent =
-                                                    runCatching {
-                                                        android.webkit
-                                                            .WebSettings
-                                                            .getDefaultUserAgent(
-                                                                context,
-                                                            )
-                                                    }.getOrNull(),
-                                                settings = draft,
-                                                documentStartSupported =
-                                                    runCatching {
-                                                        androidx.webkit
-                                                            .WebViewFeature
-                                                            .isFeatureSupported(
-                                                                androidx.webkit
-                                                                    .WebViewFeature
-                                                                    .DOCUMENT_START_SCRIPT,
-                                                            )
-                                                    }.getOrDefault(false),
-                                            )
-                                    diagnosticLines.forEachIndexed {
-                                        index, (label, value) ->
-                                        if (index > 0) {
-                                            SettingsRowDivider()
-                                        }
-                                        Column(
-                                            Modifier.fillMaxWidth()
-                                                .padding(
-                                                    horizontal = 16.dp,
-                                                    vertical = 10.dp,
-                                                ),
-                                        ) {
-                                            Text(
-                                                label,
-                                                style = MaterialTheme
-                                                    .typography.bodyMedium,
-                                            )
-                                            Text(
-                                                value,
-                                                style = MaterialTheme
-                                                    .typography.bodySmall,
-                                                color = MaterialTheme
-                                                    .colorScheme
-                                                    .onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
                             }
                             BrowserSettingsPage.SEARCH_ENGINE -> {
                                 BrowserSettingsCard {

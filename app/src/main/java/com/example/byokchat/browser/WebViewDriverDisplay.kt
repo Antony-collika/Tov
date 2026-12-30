@@ -23,16 +23,11 @@ internal fun WebViewDriver.applyMutedAutoplay(wv: WebView) {
         if (documentStartSupported && mutedAutoplayHandler == null) {
             mutedAutoplayHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
-                    wv, CloudflareChallenge.guarded(MutedAutoplay.INSTALL_JS),
-                    setOf("*"),
+                    wv, MutedAutoplay.INSTALL_JS, setOf("*"),
                 )
             }.getOrNull()
         }
-        runCatching {
-            wv.evaluateJavascript(
-                CloudflareChallenge.guarded(MutedAutoplay.INSTALL_JS), null,
-            )
-        }
+        runCatching { wv.evaluateJavascript(MutedAutoplay.INSTALL_JS, null) }
     } else {
         runCatching { mutedAutoplayHandler?.remove() }
         mutedAutoplayHandler = null
@@ -62,20 +57,12 @@ internal fun WebViewDriver.applyOverflowGuard(wv: WebView) {
         if (documentStartSupported && overflowGuardHandler == null) {
             overflowGuardHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
-                    wv,
-                    CloudflareChallenge.guarded(
-                        HorizontalOverflowGuard.INSTALL_JS,
-                    ),
-                    setOf("*"),
+                    wv, HorizontalOverflowGuard.INSTALL_JS, setOf("*"),
                 )
             }.getOrNull()
         }
         runCatching {
-            wv.evaluateJavascript(
-                CloudflareChallenge.guarded(
-                    HorizontalOverflowGuard.INSTALL_JS,
-                ), null,
-            )
+            wv.evaluateJavascript(HorizontalOverflowGuard.INSTALL_JS, null)
         }
     } else {
         runCatching { overflowGuardHandler?.remove() }
@@ -98,9 +85,7 @@ internal fun WebViewDriver.applyViewportScript(wv: WebView) {
             viewportScriptHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
                     wv,
-                    CloudflareChallenge.guarded(
-                        BrowserViewport.script(desktopSite, forceEnableZoom),
-                    ),
+                    BrowserViewport.script(desktopSite, forceEnableZoom),
                     setOf("*"),
                 )
             }.getOrNull()
@@ -108,9 +93,7 @@ internal fun WebViewDriver.applyViewportScript(wv: WebView) {
     }
     runCatching {
         wv.evaluateJavascript(
-            CloudflareChallenge.guarded(
-                BrowserViewport.script(desktopSite, forceEnableZoom),
-            ), null,
+            BrowserViewport.script(desktopSite, forceEnableZoom), null,
         )
     }
 }

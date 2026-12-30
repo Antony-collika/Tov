@@ -103,6 +103,10 @@ interface BrowserDriver {
 
     fun setKeyboardLocked(locked: Boolean) {}
 
+    fun onRealUserTap(fx: Float, fy: Float) {}
+
+    fun onForwardedTouch() {}
+
     suspend fun ensureViewport() {}
 
     suspend fun presentation(): BrowserPresentation = BrowserPresentation.OFFSCREEN_LAYOUT

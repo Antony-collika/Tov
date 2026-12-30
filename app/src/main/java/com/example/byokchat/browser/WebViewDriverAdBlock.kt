@@ -32,9 +32,7 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
     if ((adBlockEnabled || hideNotices) && (cosmeticHandler == null || cosmeticKey != key)) {
         runCatching { cosmeticHandler?.remove() }
         cosmeticHandler = runCatching {
-            WebViewCompat.addDocumentStartJavaScript(
-                wv, CloudflareChallenge.guarded(cosmeticScript()), setOf("*"),
-            )
+            WebViewCompat.addDocumentStartJavaScript(wv, cosmeticScript(), setOf("*"))
         }.getOrNull()
         cosmeticKey = key
     } else if (!adBlockEnabled && !hideNotices && cosmeticHandler != null) {
@@ -146,9 +144,7 @@ internal fun WebViewDriver.applyMediaSignal(wv: WebView) {
     }
     if (documentStartSupported && mediaSignalHandler == null) {
         mediaSignalHandler = runCatching {
-            WebViewCompat.addDocumentStartJavaScript(
-                wv, CloudflareChallenge.guarded(MEDIA_SIGNAL_JS), setOf("*"),
-            )
+            WebViewCompat.addDocumentStartJavaScript(wv, MEDIA_SIGNAL_JS, setOf("*"))
         }.getOrNull()
     }
 }
@@ -188,17 +184,13 @@ internal fun WebViewDriver.applyYouTubeAdBlock(wv: WebView) {
     val youtubeAllowlisted = YoutubeAdBlock.YOUTUBE_HOSTS.any {
         AdBlock.isAllowlisted(it, adBlockAllowlistProvider())
     }
-    if (adBlockEnabled && youtubeAdBlock && !youtubeAllowlisted &&
-        adBlockHandler == null
-    ) {
+    if (youtubeAdBlock && !youtubeAllowlisted && adBlockHandler == null) {
         adBlockHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
                 wv, YoutubeAdBlock.SCRIPT, YoutubeAdBlock.ORIGIN_RULES,
             )
         }.getOrNull()
-    } else if ((!adBlockEnabled || !youtubeAdBlock || youtubeAllowlisted) &&
-        adBlockHandler != null
-    ) {
+    } else if ((!youtubeAdBlock || youtubeAllowlisted) && adBlockHandler != null) {
         runCatching { adBlockHandler?.remove() }
         adBlockHandler = null
     }

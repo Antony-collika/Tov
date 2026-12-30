@@ -144,19 +144,6 @@ object BrowserUiText {
         }
     }
 
-    fun drivingLabel(
-        ownership: BrowserOwnership,
-        viewedTabIsAgentTab: Boolean,
-        taskActive: Boolean,
-    ): String = when {
-        viewedTabIsAgentTab && taskActive &&
-            (ownership == BrowserOwnership.AgentDriving ||
-                ownership == BrowserOwnership.CheckingChanges) ->
-            "Agent is driving"
-        ownership == BrowserOwnership.Stopped -> "Task stopped"
-        else -> "You're driving"
-    }
-
     fun pasteButtonVisible(
         userDriving: Boolean,
         clipboardHasText: Boolean,

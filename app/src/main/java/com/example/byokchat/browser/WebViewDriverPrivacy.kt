@@ -18,13 +18,11 @@ internal fun WebViewDriver.applySitePrivacy(wv: WebView, url: String) {
             WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
     }
-    val challenge = CloudflareChallenge.isChallengeUrl(url)
     runCatching {
-        val cookies = IncognitoProfiles.cookieManager(profileName)
-        cookies?.setAcceptCookie(true)
-        cookies?.setAcceptThirdPartyCookies(
-            wv, challenge || (!blockThirdPartyCookies && !strict),
-        )
+        IncognitoProfiles.cookieManager(profileName)
+            ?.setAcceptThirdPartyCookies(
+                wv, !blockThirdPartyCookies && !strict,
+            )
     }
 }
 
@@ -50,9 +48,7 @@ internal fun WebViewDriver.applyPrivacySettings(wv: WebView) {
         runCatching { gpcHandler?.remove() }
         gpcHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
-                wv,
-                CloudflareChallenge.guarded(PrivacyPolicy.gpcScript(whitelist)),
-                setOf("*"),
+                wv, PrivacyPolicy.gpcScript(whitelist), setOf("*"),
             )
         }.getOrNull()
         gpcKey = key

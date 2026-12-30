@@ -173,9 +173,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             if (!documentStartSupported && strictFor(url)) {
                 runCatching {
                     view.evaluateJavascript(
-                        CloudflareChallenge.guarded(
-                            PrivacyPolicy.gpcScript(strictWhitelistProvider()),
-                        ),
+                        PrivacyPolicy.gpcScript(strictWhitelistProvider()),
                         null,
                     )
                 }
@@ -187,7 +185,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                 lastInsecureWarnedUrl = url
                 emit(DriverEvent.InsecurePage(url))
             }
-            if (adBlockEnabled && youtubeAdBlock && !documentStartSupported &&
+            if (youtubeAdBlock && !documentStartSupported &&
                 YoutubeAdBlock.isYouTubeUrl(url) &&
                 !AdBlock.isAllowlisted(
                     AddressInput.hostOf(url), adBlockAllowlistProvider(),
@@ -196,18 +194,12 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                 runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
             }
             if ((adBlockEnabled || hideNotices) && !documentStartSupported) {
-                runCatching {
-                    view.evaluateJavascript(
-                        CloudflareChallenge.guarded(cosmeticScript()), null,
-                    )
-                }
+                runCatching { view.evaluateJavascript(cosmeticScript(), null) }
             }
             if (!desktopSite && !documentStartSupported) {
                 runCatching {
                     view.evaluateJavascript(
-                        CloudflareChallenge.guarded(
-                            HorizontalOverflowGuard.INSTALL_JS,
-                        ), null,
+                        HorizontalOverflowGuard.INSTALL_JS, null,
                     )
                 }
             }
@@ -216,9 +208,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             ) {
                 runCatching {
                     view.evaluateJavascript(
-                        CloudflareChallenge.guarded(
-                            BrowserViewport.script(desktopSite, forceEnableZoom),
-                        ),
+                        BrowserViewport.script(desktopSite, forceEnableZoom),
                         null,
                     )
                 }
@@ -227,37 +217,24 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             if (!documentStartSupported && passwordCaptureEnabled) {
                 runCatching {
                     view.evaluateJavascript(
-                        CloudflareChallenge.guarded(
-                            PasswordCaptureScript.script(
-                                passwordToken, passwordOfferEnabled,
-                            ),
+                        PasswordCaptureScript.script(
+                            passwordToken, passwordOfferEnabled,
                         ),
                         null,
                     )
                 }
             }
             if (!documentStartSupported) {
-                runCatching {
-                view.evaluateJavascript(
-                    CloudflareChallenge.guarded(MEDIA_SIGNAL_JS), null,
-                )
-            }
+                runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                     runCatching {
-                        view.evaluateJavascript(
-                            CloudflareChallenge.guarded(
-                                MutedAutoplay.INSTALL_JS,
-                            ), null,
-                        )
+                        view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
                     }
                 }
                 runCatching {
                     autoRunProvider().forEach { registration ->
                         runCatching {
-                            view.evaluateJavascript(
-                                CloudflareChallenge.guarded(registration.js),
-                                null,
-                            )
+                            view.evaluateJavascript(registration.js, null)
                         }
                     }
                 }
@@ -292,15 +269,8 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageHost = AddressInput.hostOf(url)
             currentPageUrl = url
             applyCosmeticFallback(view, url)
-            runCatching {
-                view.evaluateJavascript(
-                    CloudflareChallenge.guarded(MEDIA_SIGNAL_JS), null,
-                )
-            }
+            runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
             applyPendingRestoredState(view, url)
-            runCatching {
-                IncognitoProfiles.cookieManager(profileName)?.flush()
-            }
             emit(DriverEvent.Finished(url, view.title ?: ""))
             pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
         }

@@ -60,14 +60,54 @@ class KeyboardGateTest {
     }
 
     @Test
-    fun suppressionIsExactlyTheAgentDrivingLock() {
+    fun agentFillHidesOnceAndStaysSuppressed() {
         val gate = AgentKeyboardGate()
-        assertFalse(gate.isSuppressed())
-        gate.setLocked(true)
+        assertTrue(gate.beginAgentAction())
+        assertFalse(gate.beginAgentAction())
+        assertFalse(gate.setLocked(true))
         assertTrue(gate.isSuppressed())
+        assertFalse(gate.beginAgentAction())
+        assertTrue(gate.isSuppressed())
+    }
+
+    @Test
+    fun forwardedScrollNeverUnlocksOrRestores() {
+        val gate = AgentKeyboardGate()
+        gate.setLocked(true)
+        assertFalse(gate.onForwardedTouch())
+        assertTrue(gate.isLocked())
+        assertTrue(gate.isSuppressed())
+        assertFalse(gate.onRealUserTouch())
+        assertTrue(gate.isSuppressed())
+    }
+
+    @Test
+    fun realTouchRestoresEveryTimeWhenUnlocked() {
+        val gate = AgentKeyboardGate()
+        gate.beginAgentAction()
+        assertTrue(gate.onRealUserTouch())
+        assertFalse(gate.isSuppressed())
+        assertTrue(gate.onRealUserTouch())
+        assertTrue(gate.onRealUserTouch())
+    }
+
+    @Test
+    fun unlockClearsAgentActionSuppression() {
+        val gate = AgentKeyboardGate()
+        gate.beginAgentAction()
+        gate.setLocked(true)
         gate.setLocked(false)
         assertFalse(gate.isSuppressed())
-        gate.setLocked(false)
-        assertFalse(gate.isSuppressed())
+        assertTrue(gate.onRealUserTouch())
+    }
+
+    @Test
+    fun editableHitCoversRolesShadowDomAndIframe() {
+        val js = EditableHit.js(0.5f, 0.5f)
+        assertTrue(js.contains("searchbox"))
+        assertTrue(js.contains("textbox"))
+        assertTrue(js.contains("shadowRoot"))
+        assertTrue(js.contains("contentDocument"))
+        assertTrue(js.contains("isContentEditable"))
     }
 }

@@ -66,17 +66,19 @@ class BrowserCoreTest {
     }
 
     @Test
-    fun userAgentDefaultIsTheRealWebViewUserAgentUnchanged() {
+    fun userAgentDefaultStripsWebViewMarkerKeepingRealVersion() {
         val webViewUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 " +
             "Chrome/131.0.6778.39 Mobile Safari/537.36"
+        val resolved = UserAgents.resolve(
+            UserAgentChoice.DEFAULT, desktopSite = false, defaultUserAgent = webViewUa,
+        )
+        assertFalse(resolved.contains("wv"))
+        assertTrue(resolved.contains("Chrome/131.0.6778.39"))
+        assertTrue(resolved.contains("Mobile Safari"))
         assertEquals(
-            webViewUa,
-            UserAgents.resolve(
-                UserAgentChoice.DEFAULT,
-                desktopSite = false,
-                defaultUserAgent = webViewUa,
-            ),
+            webViewUa.replace("; wv", ""),
+            UserAgents.stripWebViewMarker(webViewUa),
         )
         val fallback = UserAgents.resolve(
             UserAgentChoice.DEFAULT, desktopSite = false, defaultUserAgent = null,
