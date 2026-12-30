@@ -277,19 +277,85 @@ object PullToReloadPolicy {
 
     const val THRESHOLD_DP = 72f
 
+    const val RESISTANCE = 0.5f
+
+    const val MIN_MOVE_EVENTS = 3
+
+    const val MIN_DURATION_MS = 100L
+
     fun enabled(ownership: BrowserOwnership): Boolean =
         ownership != BrowserOwnership.AgentDriving &&
             ownership != BrowserOwnership.CheckingChanges
 
-    fun shouldReload(
-        pullDyPx: Float,
-        pullDxPx: Float,
-        thresholdPx: Float,
-        startedAtTop: Boolean,
-        pageScrolledDuringPull: Boolean,
-        loading: Boolean,
-    ): Boolean =
-        startedAtTop && !pageScrolledDuringPull && !loading &&
-            pullDyPx >= thresholdPx &&
-            abs(pullDxPx) < pullDyPx * 0.6f
+    fun resisted(rawDyPx: Float): Float =
+        if (rawDyPx <= 0f) 0f else rawDyPx * RESISTANCE
+}
+
+class PullToReloadGesture(private val thresholdPx: Float) {
+    private var downX = 0f
+    private var downY = 0f
+    private var downAtMs = 0L
+    private var moveEvents = 0
+    private var maxResistedDy = 0f
+    private var eligible = false
+    private var cancelled = true
+
+    var displayDyPx: Float = 0f
+        private set
+
+    fun onDown(x: Float, y: Float, atMs: Long, mainFrameAtTop: Boolean) {
+        downX = x
+        downY = y
+        downAtMs = atMs
+        moveEvents = 0
+        maxResistedDy = 0f
+        displayDyPx = 0f
+        eligible = false
+        cancelled = !mainFrameAtTop
+    }
+
+    fun onScrollCheckResult(atTopIncludingNested: Boolean) {
+        if (!cancelled) eligible = atTopIncludingNested
+        if (!atTopIncludingNested) cancel()
+    }
+
+    fun onMove(x: Float, y: Float, pageScrolled: Boolean) {
+        if (cancelled) return
+        if (pageScrolled) {
+            cancel()
+            return
+        }
+        moveEvents++
+        val rawDy = y - downY
+        val dx = x - downX
+        if (rawDy <= 0f || abs(dx) >= rawDy) {
+            if (maxResistedDy > 0f) cancel() else displayDyPx = 0f
+            return
+        }
+        val resisted = PullToReloadPolicy.resisted(rawDy)
+        if (maxResistedDy > 0f && resisted < maxResistedDy * 0.5f) {
+            cancel()
+            return
+        }
+        maxResistedDy = maxOf(maxResistedDy, resisted)
+        displayDyPx = if (eligible) resisted else 0f
+    }
+
+    fun onUp(x: Float, y: Float, atMs: Long, loading: Boolean): Boolean {
+        val rawDy = y - downY
+        val dx = x - downX
+        val reload = !cancelled && eligible && !loading &&
+            moveEvents >= PullToReloadPolicy.MIN_MOVE_EVENTS &&
+            atMs - downAtMs >= PullToReloadPolicy.MIN_DURATION_MS &&
+            PullToReloadPolicy.resisted(rawDy) >= thresholdPx &&
+            abs(dx) < rawDy * 0.6f
+        cancel()
+        return reload
+    }
+
+    fun cancel() {
+        cancelled = true
+        eligible = false
+        displayDyPx = 0f
+    }
 }

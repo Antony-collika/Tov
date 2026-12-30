@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -963,8 +965,12 @@ fun BrowserScreen(
         Column(
             Modifier.fillMaxSize().padding(padding).imePadding(),
         ) {
+            val imeVisible = WindowInsets.ime.getBottom(
+                    androidx.compose.ui.platform.LocalDensity.current,
+                ) > 0
             val pullEnabled = !agentDrivingViewedTab &&
                 !selecting && !capturing && !editingAddress &&
+                !focusedField && !imeVisible &&
                 fullscreenView == null && !rotationImmersive &&
                 !showTabsSheet &&
                 !showHistorySheet && shortcutDraft == null &&

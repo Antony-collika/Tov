@@ -153,19 +153,21 @@ internal fun ColumnScope.BrowserWebArea(
     var shortcutTick by shortcutTickState
     var shortcutDraft by shortcutDraftState
     var shortcutMenuFor by shortcutMenuForState
+    val loadingNow = androidx.compose.runtime
+        .rememberUpdatedState(activeTab?.loading == true)
     Box(
     Modifier.weight(1f).fillMaxWidth()
         .onSizeChanged { webAreaSize = it }
-        .pointerInput(pullEnabled, webView, activeTab?.loading) {
+        .pointerInput(pullEnabled, webView, pullThresholdPx) {
             if (!pullEnabled) {
                 pullDyPx = 0f
                 return@pointerInput
             }
             val wv = webView ?: return@pointerInput
+            val gesture = PullToReloadGesture(pullThresholdPx)
+            var checkSeq = 0
             awaitPointerEventScope {
-                var downPos: Offset? = null
-                var startedAtTop = false
-                var scrolledDuring = false
+                var tracking = false
                 while (true) {
                     val event = awaitPointerEvent(
                         PointerEventPass.Initial,
@@ -176,60 +178,73 @@ internal fun ColumnScope.BrowserWebArea(
                         ?: continue
                     when {
                         pressed.size > 1 -> {
-                            downPos = null
+                            tracking = false
+                            checkSeq++
+                            gesture.cancel()
                             pullDyPx = 0f
                         }
                         change.changedToDown() -> {
-                            downPos = change.position
-                            startedAtTop = wv.scrollY <= 0
-                            scrolledDuring = false
+                            tracking = true
+                            gesture.onDown(
+                                change.position.x,
+                                change.position.y,
+                                change.uptimeMillis,
+                                mainFrameAtTop = wv.scrollY <= 0,
+                            )
                             pullDyPx = 0f
-                        }
-                        downPos != null && change.pressed -> {
-                            if (wv.scrollY > 0) {
-                                scrolledDuring = true
-                            }
-                            val dy = change.position.y -
-                                downPos!!.y
-                            pullDyPx = if (
-                                startedAtTop &&
-                                !scrolledDuring && dy > 0f
+                            if (wv.scrollY <= 0 &&
+                                wv.width > 0 && wv.height > 0
                             ) {
-                                dy
-                            } else {
-                                0f
+                                val seq = ++checkSeq
+                                val fx = change.position.x / wv.width
+                                val fy = change.position.y / wv.height
+                                runCatching {
+                                    wv.evaluateJavascript(
+                                        com.example.byokchat.browser
+                                            .JsAssets.fill(
+                                                "js/pull-scroll-check.js",
+                                                "fx" to fx.toString(),
+                                                "fy" to fy.toString(),
+                                            ),
+                                    ) { raw ->
+                                        if (seq == checkSeq) {
+                                            gesture.onScrollCheckResult(
+                                                raw?.trim() ==
+                                                    "\"top\"",
+                                            )
+                                            pullDyPx =
+                                                gesture.displayDyPx
+                                        }
+                                    }
+                                }
                             }
                         }
-                        downPos != null &&
-                            change.changedToUp() -> {
-                            val dy = change.position.y -
-                                downPos!!.y
-                            val dx = change.position.x -
-                                downPos!!.x
-                            if (PullToReloadPolicy
-                                    .shouldReload(
-                                        pullDyPx = dy,
-                                        pullDxPx = dx,
-                                        thresholdPx =
-                                            pullThresholdPx,
-                                        startedAtTop =
-                                            startedAtTop,
-                                        pageScrolledDuringPull =
-                                            scrolledDuring ||
-                                            wv.scrollY > 0,
-                                        loading =
-                                            activeTab
-                                                ?.loading ==
-                                                true,
-                                    )
+                        tracking && change.pressed -> {
+                            gesture.onMove(
+                                change.position.x,
+                                change.position.y,
+                                pageScrolled = wv.scrollY > 0,
+                            )
+                            pullDyPx = gesture.displayDyPx
+                        }
+                        tracking && change.changedToUp() -> {
+                            checkSeq++
+                            if (gesture.onUp(
+                                    change.position.x,
+                                    change.position.y,
+                                    change.uptimeMillis,
+                                    loading = loadingNow.value,
+                                )
                             ) {
                                 reloadOrStop()
                             }
-                            downPos = null
+                            tracking = false
                             pullDyPx = 0f
                         }
                         !change.pressed -> {
-                            downPos = null
+                            tracking = false
+                            checkSeq++
+                            gesture.cancel()
                             pullDyPx = 0f
                         }
                     }

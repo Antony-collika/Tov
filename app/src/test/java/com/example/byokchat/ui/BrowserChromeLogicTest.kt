@@ -297,32 +297,67 @@ class BrowserChromeLogicTest {
     }
 
     @Test
-    fun pullToReloadNeedsTopStartAndArmedDistance() {
-        val threshold = 100f
+    fun pullToReloadNeedsResistedDistanceAndRealDrag() {
+        val gesture = PullToReloadGesture(thresholdPx = 100f)
+        gesture.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        gesture.onScrollCheckResult(atTopIncludingNested = true)
+        gesture.onMove(0f, 80f, pageScrolled = false)
+        assertEquals(40f, gesture.displayDyPx, 0.01f)
+        gesture.onMove(0f, 160f, pageScrolled = false)
+        gesture.onMove(0f, 240f, pageScrolled = false)
         assertTrue(
-            PullToReloadPolicy.shouldReload(
-                pullDyPx = 120f, pullDxPx = 10f, thresholdPx = threshold,
-                startedAtTop = true, pageScrolledDuringPull = false,
-                loading = false,
-            ),
+            gesture.onUp(0f, 240f, atMs = 300L, loading = false),
         )
-        for ((dy, dx, top, scrolled, loading) in listOf(
-            listOf(60f, 0f, 1f, 0f, 0f),
-            listOf(120f, 0f, 0f, 0f, 0f),
-            listOf(120f, 0f, 1f, 1f, 0f),
-            listOf(120f, 100f, 1f, 0f, 0f),
-            listOf(120f, 0f, 1f, 0f, 1f),
-        )) {
-            assertFalse(
-                PullToReloadPolicy.shouldReload(
-                    pullDyPx = dy, pullDxPx = dx,
-                    thresholdPx = threshold,
-                    startedAtTop = top == 1f,
-                    pageScrolledDuringPull = scrolled == 1f,
-                    loading = loading == 1f,
-                ),
-            )
-        }
+    }
+
+    @Test
+    fun lightPullAndFlingDoNotReload() {
+        val light = PullToReloadGesture(thresholdPx = 100f)
+        light.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        light.onScrollCheckResult(atTopIncludingNested = true)
+        repeat(4) { light.onMove(0f, 60f, pageScrolled = false) }
+        assertFalse(light.onUp(0f, 60f, atMs = 400L, loading = false))
+
+        val fling = PullToReloadGesture(thresholdPx = 100f)
+        fling.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        fling.onScrollCheckResult(atTopIncludingNested = true)
+        fling.onMove(0f, 300f, pageScrolled = false)
+        assertFalse(fling.onUp(0f, 300f, atMs = 40L, loading = false))
+    }
+
+    @Test
+    fun pushBackNestedScrollAndPageScrollCancelPull() {
+        val pushedBack = PullToReloadGesture(thresholdPx = 100f)
+        pushedBack.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        pushedBack.onScrollCheckResult(atTopIncludingNested = true)
+        pushedBack.onMove(0f, 240f, pageScrolled = false)
+        pushedBack.onMove(0f, 240f, pageScrolled = false)
+        pushedBack.onMove(0f, 40f, pageScrolled = false)
+        assertEquals(0f, pushedBack.displayDyPx, 0.01f)
+        assertFalse(
+            pushedBack.onUp(0f, 240f, atMs = 400L, loading = false),
+        )
+
+        val nested = PullToReloadGesture(thresholdPx = 100f)
+        nested.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        nested.onScrollCheckResult(atTopIncludingNested = false)
+        repeat(4) { nested.onMove(0f, 240f, pageScrolled = false) }
+        assertFalse(nested.onUp(0f, 240f, atMs = 400L, loading = false))
+
+        val scrolled = PullToReloadGesture(thresholdPx = 100f)
+        scrolled.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = true)
+        scrolled.onScrollCheckResult(atTopIncludingNested = true)
+        scrolled.onMove(0f, 240f, pageScrolled = true)
+        repeat(3) { scrolled.onMove(0f, 240f, pageScrolled = false) }
+        assertFalse(
+            scrolled.onUp(0f, 240f, atMs = 400L, loading = false),
+        )
+
+        val notTop = PullToReloadGesture(thresholdPx = 100f)
+        notTop.onDown(0f, 0f, atMs = 0L, mainFrameAtTop = false)
+        notTop.onScrollCheckResult(atTopIncludingNested = true)
+        repeat(4) { notTop.onMove(0f, 240f, pageScrolled = false) }
+        assertFalse(notTop.onUp(0f, 240f, atMs = 400L, loading = false))
     }
 
     @Test
