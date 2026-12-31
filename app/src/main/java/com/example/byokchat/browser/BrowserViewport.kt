@@ -1,5 +1,25 @@
 package com.example.byokchat.browser
 
+object BrowserKeyboardViewport {
+    const val VISUAL_VIEWPORT_IME_MIN_MAJOR = 144
+
+    fun majorVersion(versionName: String?): Int? =
+        versionName?.substringBefore('.')?.toIntOrNull()
+
+    fun supportsVisualViewportIme(versionName: String?): Boolean =
+        (majorVersion(versionName) ?: 0) >= VISUAL_VIEWPORT_IME_MIN_MAJOR
+
+    fun excessPaddingPx(
+        imeBottomPx: Int,
+        bottomBarHeightPx: Int,
+        webViewVersionName: String?,
+    ): Int = if (supportsVisualViewportIme(webViewVersionName)) {
+        0
+    } else {
+        (imeBottomPx - bottomBarHeightPx).coerceAtLeast(0)
+    }
+}
+
 object BrowserViewport {
 
     const val DESKTOP_WIDTH_PX = 980

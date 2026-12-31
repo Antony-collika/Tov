@@ -445,7 +445,6 @@ internal fun BoxScope.BrowserWebOverlays(
                     TextButton(onClick = {
                         selecting = false
                         clearSelection()
-                        scope.launch { session.evaluateForUi(SELECT_STOP_JS) }
                     }) { Text("Done") }
                 }
             }

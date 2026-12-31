@@ -200,7 +200,6 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
             driver.desktopSite = tab.desktopSite || settings.desktopDefault
             driver.userAgentChoice = settings.userAgent
             driver.textZoom = settings.textZoom
-            driver.forceEnableZoom = settings.forceEnableZoom
             driver.blockThirdPartyCookies = settings.blockThirdPartyCookies
             driver.privacyMode = settings.privacyMode
             driver.passwordOfferEnabled =
@@ -214,15 +213,11 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
                 store?.strictWhitelistHosts() ?: emptySet()
             }
             driver.blockPopups = settings.blockPopups
-            driver.youtubeAdBlock = settings.youtubeAdBlock
-            driver.adBlockEnabled = settings.adBlock
-            driver.hideNotices = AdBlockingPolicy.effectiveHideNotices(
-                settings.adBlock, settings.hideNotices,
-            )
             driver.typingSimulationEnabled = settings.typingSimulationEnabled
             driver.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
             driver.autoTypingHesitationSpeedMultiplier =
                 settings.autoTypingHesitationSpeedMultiplier
+            driver.applyDiagnosticSettings(settings)
             driver.onAgentTap = { x, y ->
                 _agentTapIndicator.value =
                     AgentTapIndicator(tab.id, x, y, ++agentTapSeq, System.currentTimeMillis())
@@ -620,6 +615,11 @@ suspend fun BrowserSession.activeWebView(): WebView? {
 
 suspend fun BrowserSession.evaluateForUi(js: String): String {
     val tab = viewedTab() ?: return "null"
+    return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
+}
+
+suspend fun BrowserSession.evaluateForUi(js: String, tabId: String?): String {
+    val tab = tabId?.let { tabsMap[it] } ?: viewedTab() ?: return "null"
     return runCatching { unquoteJsResult(driverFor(tab).evaluateJs(js)) }.getOrDefault("null")
 }
 

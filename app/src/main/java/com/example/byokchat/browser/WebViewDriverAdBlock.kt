@@ -25,17 +25,23 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
     if (adBlockEnabled || hideNotices) {
         AdBlockManager.init(context)
         AdBlockManager.ensureUpdating()
-        applyCosmeticBridge(wv)
     }
+    applyCosmeticBridge(wv)
     if (!documentStartSupported) return
-    val key = "$adBlockEnabled|$hideNotices|${adBlockAllowlistProvider().sorted()}"
-    if ((adBlockEnabled || hideNotices) && (cosmeticHandler == null || cosmeticKey != key)) {
+    val key = "$adBlockEnabled|$hideNotices|$diagnosticPageScriptsAndBridges|" +
+        adBlockAllowlistProvider().sorted()
+    if (diagnosticPageScriptsAndBridges &&
+        (adBlockEnabled || hideNotices) &&
+        (cosmeticHandler == null || cosmeticKey != key)
+    ) {
         runCatching { cosmeticHandler?.remove() }
         cosmeticHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(wv, cosmeticScript(), setOf("*"))
         }.getOrNull()
         cosmeticKey = key
-    } else if (!adBlockEnabled && !hideNotices && cosmeticHandler != null) {
+    } else if ((!diagnosticPageScriptsAndBridges ||
+            (!adBlockEnabled && !hideNotices)) && cosmeticHandler != null
+    ) {
         runCatching { cosmeticHandler?.remove() }
         cosmeticHandler = null
         cosmeticKey = null
@@ -43,6 +49,15 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyCosmeticBridge(wv: WebView) {
+    if (!diagnosticPageScriptsAndBridges ||
+        (!adBlockEnabled && !hideNotices)
+    ) {
+        if (cosmeticBridgeInstalled) {
+            removePageBridge(wv, "tovCosmetic")
+            cosmeticBridgeInstalled = false
+        }
+        return
+    }
     if (cosmeticBridgeInstalled || !webMessageListenerSupported) return
     cosmeticBridgeInstalled = runCatching {
         WebViewCompat.addWebMessageListener(
@@ -65,6 +80,7 @@ internal fun WebViewDriver.applyCosmeticBridge(wv: WebView) {
 }
 
 internal fun WebViewDriver.cosmeticReply(data: String, originHost: String): String? {
+    if (!diagnosticPageScriptsAndBridges) return null
     if (!adBlockEnabled && !hideNotices) return null
     if (originHost.isBlank()) return null
     if (CloudflareChallenge.isChallengeHost(originHost)) return null
@@ -114,6 +130,7 @@ internal fun WebViewDriver.cosmeticReply(data: String, originHost: String): Stri
 
 internal fun WebViewDriver.applyCosmeticFallback(view: WebView, url: String) {
     if (webMessageListenerSupported) return
+    if (!diagnosticPageScriptsAndBridges) return
     if (!adBlockEnabled && !hideNotices) return
     if (CloudflareChallenge.isChallengeUrl(url)) return
     val host = AddressInput.hostOf(url)
@@ -129,18 +146,28 @@ internal fun WebViewDriver.applyCosmeticFallback(view: WebView, url: String) {
 }
 
 internal fun WebViewDriver.applyMediaSignal(wv: WebView) {
-    if (runCatching {
+    if (!diagnosticPageScriptsAndBridges) {
+        if (mediaBridgeInstalled) {
+            removePageBridge(wv, "tovMedia")
+            mediaBridgeInstalled = false
+        }
+        runCatching { mediaSignalHandler?.remove() }
+        mediaSignalHandler = null
+        return
+    }
+    if (!mediaBridgeInstalled && runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         }.getOrDefault(false)
     ) {
-        runCatching {
+        mediaBridgeInstalled = runCatching {
             WebViewCompat.addWebMessageListener(wv, "tovMedia", setOf("*")) { _, message, _, _, _ ->
                 when (message.data) {
                     "playing" -> onMediaPlaybackSignal?.invoke(true)
                     "stopped", "metadata" -> onMediaPlaybackSignal?.invoke(false)
                 }
             }
-        }
+            true
+        }.getOrDefault(false)
     }
     if (documentStartSupported && mediaSignalHandler == null) {
         mediaSignalHandler = runCatching {

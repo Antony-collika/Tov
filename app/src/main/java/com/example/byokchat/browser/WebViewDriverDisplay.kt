@@ -16,10 +16,13 @@ internal fun WebViewDriver.setMediaAutoplayPolicyImpl(policy: MediaAutoplayPolic
 }
 
 internal fun WebViewDriver.applyMutedAutoplay(wv: WebView) {
-    if (mutedAutoplayApplied == (wv to mediaAutoplayPolicy)) return
-    mutedAutoplayApplied = wv to mediaAutoplayPolicy
+    val key = Triple(wv, mediaAutoplayPolicy, diagnosticPageScriptsAndBridges)
+    if (mutedAutoplayApplied == key) return
+    mutedAutoplayApplied = key
     wv.settings.mediaPlaybackRequiresUserGesture = false
-    if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
+    if (diagnosticPageScriptsAndBridges &&
+        mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY
+    ) {
         if (documentStartSupported && mutedAutoplayHandler == null) {
             mutedAutoplayHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
@@ -51,9 +54,10 @@ internal fun WebViewDriver.applyDisplaySettings() {
 }
 
 internal fun WebViewDriver.applyOverflowGuard(wv: WebView) {
-    if (overflowGuardApplied == (wv to desktopSite)) return
-    overflowGuardApplied = wv to desktopSite
-    if (!desktopSite) {
+    val key = Triple(wv, desktopSite, diagnosticOverflowGuard)
+    if (overflowGuardApplied == key) return
+    overflowGuardApplied = key
+    if (!desktopSite && diagnosticOverflowGuard) {
         if (documentStartSupported && overflowGuardHandler == null) {
             overflowGuardHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(

@@ -37,6 +37,7 @@ import androidx.compose.material3.Scaffold
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.liveTaskForTab
+import com.example.byokchat.browser.BrowserKeyboardViewport
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
@@ -723,7 +725,11 @@ fun BrowserScreen(
     }
 
     fun clearSelection() {
-        scope.launch { session.evaluateForUi(SELECT_CLEAR_JS) }
+        val tabId = activeTabId
+        scope.launch {
+            session.evaluateForUi(SELECT_STOP_JS, tabId)
+            session.evaluateForUi(SELECT_CLEAR_JS, tabId)
+        }
         selected = emptyList()
     }
 
@@ -868,8 +874,17 @@ fun BrowserScreen(
         } else {
             with(density) { 52.dp.roundToPx() } + navigationBottomPx
         }
+        val webViewVersionName = remember(context) {
+            runCatching {
+                WebViewCompat.getCurrentWebViewPackage(context)?.versionName
+            }.getOrNull()
+        }
         val webImeExcessPadding = with(density) {
-            (imeBottomPx - bottomBarHeightPx).coerceAtLeast(0).toDp()
+            BrowserKeyboardViewport.excessPaddingPx(
+                imeBottomPx = imeBottomPx,
+                bottomBarHeightPx = bottomBarHeightPx,
+                webViewVersionName = webViewVersionName,
+            ).toDp()
         }
         Column(
             Modifier.fillMaxSize().padding(padding),
@@ -900,6 +915,7 @@ fun BrowserScreen(
                 activeMode = activeMode,
                 agentUsingWebOnViewedTab = agentUsingWebOnViewedTab,
                 webImeExcessPadding = webImeExcessPadding,
+                webImeBottomPx = imeBottomPx,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
                 browserResumedState = browserResumedState,

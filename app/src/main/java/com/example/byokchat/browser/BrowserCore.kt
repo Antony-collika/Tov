@@ -285,7 +285,40 @@ data class BrowserSettings(
     val agentWebOnboardingDone: Boolean = false,
     val offerToSavePasswords: Boolean = true,
     val passwordAutofill: Boolean = true,
+    val diagnosticOverflowGuard: Boolean = true,
+    val diagnosticAutoRunScripts: Boolean = true,
+    val diagnosticPageScriptsAndBridges: Boolean = true,
+    val diagnosticCleanPage: Boolean = false,
 )
+
+data class DiagnosticPageSettings(
+    val adBlock: Boolean,
+    val hideNotices: Boolean,
+    val forceEnableZoom: Boolean,
+    val youtubeAdBlock: Boolean,
+    val overflowGuard: Boolean,
+    val autoRunScripts: Boolean,
+    val pageScriptsAndBridges: Boolean,
+)
+
+object DiagnosticPagePolicy {
+    fun effective(settings: BrowserSettings): DiagnosticPageSettings {
+        val clean = settings.diagnosticCleanPage
+        val bridges = !clean && settings.diagnosticPageScriptsAndBridges
+        return DiagnosticPageSettings(
+            adBlock = !clean && settings.adBlock,
+            hideNotices = bridges &&
+                AdBlockingPolicy.effectiveHideNotices(
+                    settings.adBlock, settings.hideNotices,
+                ),
+            forceEnableZoom = !clean && settings.forceEnableZoom,
+            youtubeAdBlock = !clean && settings.youtubeAdBlock,
+            overflowGuard = !clean && settings.diagnosticOverflowGuard,
+            autoRunScripts = !clean && settings.diagnosticAutoRunScripts,
+            pageScriptsAndBridges = bridges,
+        )
+    }
+}
 
 data class AutoScreenshotAfterMotionConfig(
     val enabled: Boolean,

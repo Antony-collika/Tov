@@ -125,29 +125,24 @@ fun BrowserSession.saveBrowserSettings(settings: BrowserSettings) {
     drivers.values.filterIsInstance<WebViewDriver>().forEach { d ->
         d.userAgentChoice = settings.userAgent
         d.textZoom = settings.textZoom
-        d.forceEnableZoom = settings.forceEnableZoom
         d.blockThirdPartyCookies = settings.blockThirdPartyCookies
         d.privacyMode = settings.privacyMode
         d.passwordOfferEnabled = settings.offerToSavePasswords
         d.passwordAutofillEnabled = settings.passwordAutofill
         d.applyPasswordCapture()
         d.blockPopups = settings.blockPopups
-        d.youtubeAdBlock = settings.youtubeAdBlock
-        d.adBlockEnabled = settings.adBlock
-        d.hideNotices = AdBlockingPolicy.effectiveHideNotices(
-            settings.adBlock, settings.hideNotices,
-        )
         d.typingSimulationEnabled = settings.typingSimulationEnabled
         d.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
         d.autoTypingHesitationSpeedMultiplier =
             settings.autoTypingHesitationSpeedMultiplier
-        d.applyDisplaySettings()
-        d.applyYouTubeAdBlock()
-        d.applyAdBlock()
-        d.applyPrivacySettings()
+        d.applyDiagnosticSettings(settings, force = true)
     }
     refreshAutoRunScripts()
-    if (settings.scriptScope != scriptScopeWas) stopAllAutoRunRuns()
+    if (settings.scriptScope != scriptScopeWas ||
+        !DiagnosticPagePolicy.effective(settings).autoRunScripts
+    ) {
+        stopAllAutoRunRuns()
+    }
 }
 
 fun BrowserSession.clearBrowsingData(

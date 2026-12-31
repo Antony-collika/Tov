@@ -316,6 +316,12 @@ internal fun BrowserSettingsOverlay(
                                                         "${draft.textZoom}%"
                                                     BrowserSettingsPage.USER_AGENT ->
                                                         draft.userAgent.label
+                                                    BrowserSettingsPage.DIAGNOSTICS ->
+                                                        if (draft.diagnosticCleanPage) {
+                                                            "Clean page on"
+                                                        } else {
+                                                            "Temporary"
+                                                        }
                                                     BrowserSettingsPage.AGENT_DOWNLOADS ->
                                                         agentSettingsFolder?.relativePath ?: ""
                                                     BrowserSettingsPage.SAVED_SCRIPTS ->
@@ -559,6 +565,86 @@ internal fun BrowserSettingsOverlay(
                                             "loads — reload a page to see the change there.",
                                     )
                                 }
+                            }
+                            BrowserSettingsPage.DIAGNOSTICS -> {
+                                BrowserSettingsCard {
+                                    BrowserToggleRow(
+                                        "Clean page for Cloudflare test",
+                                        "Turn off the page mechanisms below together. Reload the page after changing this. User agent, cookies, desktop site and Strict rules do not change.",
+                                        draft.diagnosticCleanPage,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(diagnosticCleanPage = it),
+                                        )
+                                    }
+                                }
+                                SectionTitle("Page mechanisms")
+                                BrowserSettingsCard {
+                                    BrowserToggleRow(
+                                        "Block ads and trackers", null,
+                                        draft.adBlock,
+                                        enabled = !draft.diagnosticCleanPage,
+                                    ) { saveSettings(draft.copy(adBlock = it)) }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Hide cookie notices", null,
+                                        draft.hideNotices,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.adBlock,
+                                    ) { saveSettings(draft.copy(hideNotices = it)) }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Horizontal overflow guard", null,
+                                        draft.diagnosticOverflowGuard,
+                                        enabled = !draft.diagnosticCleanPage,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticOverflowGuard = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Force enable zoom", null,
+                                        draft.forceEnableZoom,
+                                        enabled = !draft.diagnosticCleanPage,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(forceEnableZoom = it),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Auto-run saved scripts", null,
+                                        draft.diagnosticAutoRunScripts,
+                                        enabled = !draft.diagnosticCleanPage,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticAutoRunScripts = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Tov page scripts and bridges",
+                                        "Password, media, download, cosmetic and privacy scripts. Some browser features pause while this is off.",
+                                        draft.diagnosticPageScriptsAndBridges,
+                                        enabled = !draft.diagnosticCleanPage,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticPageScriptsAndBridges = it,
+                                            ),
+                                        )
+                                    }
+                                }
+                                BrowserSettingsFootnote(
+                                    "Temporary test switches. Reload the page after " +
+                                        "changing one, then turn mechanisms back on " +
+                                        "one at a time to find the one that breaks it.",
+                                )
                             }
                             BrowserSettingsPage.AGENT_PERMISSIONS -> {
                                 BrowserAgentPermissionsSettingsPage(

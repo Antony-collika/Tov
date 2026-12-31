@@ -171,7 +171,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageUrl = url
             blockedOnPage.set(0)
             applySitePrivacy(view, url)
-            if (!documentStartSupported && strictFor(url)) {
+            if (!documentStartSupported && diagnosticPageScriptsAndBridges && strictFor(url)) {
                 runCatching {
                     view.evaluateJavascript(
                         PrivacyPolicy.gpcScript(strictWhitelistProvider()),
@@ -194,10 +194,10 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             ) {
                 runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
             }
-            if ((adBlockEnabled || hideNotices) && !documentStartSupported) {
+            if (diagnosticPageScriptsAndBridges && (adBlockEnabled || hideNotices) && !documentStartSupported) {
                 runCatching { view.evaluateJavascript(cosmeticScript(), null) }
             }
-            if (!desktopSite && !documentStartSupported) {
+            if (!desktopSite && diagnosticOverflowGuard && !documentStartSupported) {
                 runCatching {
                     view.evaluateJavascript(
                         HorizontalOverflowGuard.INSTALL_JS, null,
@@ -225,13 +225,15 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                     )
                 }
             }
-            if (!documentStartSupported) {
+            if (!documentStartSupported && diagnosticPageScriptsAndBridges) {
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
                 if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                     runCatching {
                         view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
                     }
                 }
+            }
+            if (!documentStartSupported && diagnosticAutoRunScripts) {
                 runCatching {
                     autoRunProvider().forEach { registration ->
                         runCatching {
@@ -270,7 +272,9 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageHost = AddressInput.hostOf(url)
             currentPageUrl = url
             applyCosmeticFallback(view, url)
-            runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+            if (diagnosticPageScriptsAndBridges) {
+                runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+            }
             applyPendingRestoredState(view, url)
             emit(DriverEvent.Finished(url, view.title ?: ""))
             pendingLoad.getAndSet(null)?.complete(LoadResult(url, view.title ?: "", true, null))
@@ -338,6 +342,14 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                 passwordCaptureKey = null
                 autoRunHandlers.clear()
                 autoRunBridgeInstalled = false
+                pageDownloadBridgeInstalled = false
+                mediaBridgeInstalled = false
+                mediaSignalHandler = null
+                overflowGuardHandler = null
+                overflowGuardApplied = null
+                viewportScriptHandler = null
+                viewportScriptApplied = null
+                diagnosticApplied = null
             }
             runCatching { view.destroy() }
             return true

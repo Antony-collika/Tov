@@ -10,7 +10,19 @@ internal fun WebViewDriver.setPageDownloadHandlerImpl(
     pageDownloadHandler = handler
 }
 
+internal fun WebViewDriver.removePageBridge(wv: WebView, name: String) {
+    if (!webMessageListenerSupported) return
+    runCatching { WebViewCompat.removeWebMessageListener(wv, name) }
+}
+
 internal fun WebViewDriver.applyPageDownloadBridge(wv: WebView) {
+    if (!diagnosticPageScriptsAndBridges) {
+        if (pageDownloadBridgeInstalled) {
+            removePageBridge(wv, "tovDownload")
+            pageDownloadBridgeInstalled = false
+        }
+        return
+    }
     if (pageDownloadBridgeInstalled || !webMessageListenerSupported) return
     pageDownloadBridgeInstalled = runCatching {
         WebViewCompat.addWebMessageListener(
@@ -68,6 +80,13 @@ internal fun WebViewDriver.applyPasswordCapture(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyPasswordBridge(wv: WebView) {
+    if (!diagnosticPageScriptsAndBridges) {
+        if (passwordBridgeInstalled) {
+            removePageBridge(wv, "tovPasswords")
+            passwordBridgeInstalled = false
+        }
+        return
+    }
     if (passwordBridgeInstalled || !webMessageListenerSupported) return
     passwordBridgeInstalled = runCatching {
         WebViewCompat.addWebMessageListener(
@@ -104,9 +123,13 @@ internal fun WebViewDriver.applyAutoRunScripts() {
 internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
     applyAutoRunBridge(wv)
     if (!documentStartSupported) return
-    val desired = runCatching { autoRunProvider() }
-        .getOrDefault(emptyList())
-        .associateBy { it.key }
+    val desired = if (diagnosticAutoRunScripts) {
+        runCatching { autoRunProvider() }
+            .getOrDefault(emptyList())
+            .associateBy { it.key }
+    } else {
+        emptyMap()
+    }
     val stale = autoRunHandlers.keys.filter { it !in desired }
     stale.forEach { key ->
         runCatching { autoRunHandlers.remove(key)?.remove() }
@@ -123,6 +146,13 @@ internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyAutoRunBridge(wv: WebView) {
+    if (!diagnosticPageScriptsAndBridges) {
+        if (autoRunBridgeInstalled) {
+            removePageBridge(wv, "tovAutoRun")
+            autoRunBridgeInstalled = false
+        }
+        return
+    }
     if (autoRunBridgeInstalled || !webMessageListenerSupported) return
     autoRunBridgeInstalled = runCatching {
         WebViewCompat.addWebMessageListener(
@@ -135,4 +165,33 @@ internal fun WebViewDriver.applyAutoRunBridge(wv: WebView) {
         }
         true
     }.getOrDefault(false)
+}
+
+internal fun WebViewDriver.applyDiagnosticSettings(
+    settings: BrowserSettings,
+    force: Boolean = false,
+) {
+    val effective = DiagnosticPagePolicy.effective(settings)
+    diagnosticOverflowGuard = effective.overflowGuard
+    diagnosticAutoRunScripts = effective.autoRunScripts
+    diagnosticPageScriptsAndBridges = effective.pageScriptsAndBridges
+    forceEnableZoom = effective.forceEnableZoom
+    youtubeAdBlock = effective.youtubeAdBlock
+    adBlockEnabled = effective.adBlock
+    hideNotices = effective.hideNotices
+    val wv = webView ?: return
+    if (!force && diagnosticApplied == (wv to effective)) return
+    diagnosticApplied = wv to effective
+    val apply = {
+        applyPageDownloadBridge(wv)
+        applyPasswordCapture(wv)
+        applyDisplaySettings(wv)
+        applyYouTubeAdBlock(wv)
+        applyAdBlock(wv)
+        applyMediaSignal(wv)
+        applyMutedAutoplay(wv)
+        applyAutoRunScripts(wv)
+        applyPrivacySettings(wv)
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) apply() else wv.post { apply() }
 }

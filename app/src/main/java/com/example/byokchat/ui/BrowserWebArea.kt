@@ -93,6 +93,7 @@ internal fun ColumnScope.BrowserWebArea(
     activeMode: TabMode,
     agentUsingWebOnViewedTab: Boolean,
     webImeExcessPadding: Dp,
+    webImeBottomPx: Int,
     agentWaitingPasswordBox: com.example.byokchat.browser.PasswordBox?,
     webViewState: MutableState<WebView?>,
     browserResumedState: State<Boolean>,
@@ -425,6 +426,17 @@ internal fun ColumnScope.BrowserWebArea(
         },
     ) {
     val wv = webView
+    LaunchedEffect(wv, webImeBottomPx) {
+        if (wv != null && android.os.Build.VERSION.SDK_INT >= 30) {
+            val insets = android.view.WindowInsets.Builder()
+                .setInsets(
+                    android.view.WindowInsets.Type.ime(),
+                    android.graphics.Insets.of(0, 0, 0, webImeBottomPx),
+                )
+                .build()
+            wv.dispatchApplyWindowInsets(insets)
+        }
+    }
     if (wv != null) {
         var webViewHost by remember(wv) {
             mutableStateOf<FrameLayout?>(null)

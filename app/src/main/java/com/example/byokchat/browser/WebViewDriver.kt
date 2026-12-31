@@ -47,8 +47,17 @@ class WebViewDriver(
 
     var passwordAutofillEnabled: Boolean = true
 
+    var diagnosticOverflowGuard: Boolean = true
+
+    var diagnosticAutoRunScripts: Boolean = true
+
+    var diagnosticPageScriptsAndBridges: Boolean = true
+
+    internal var diagnosticApplied: Pair<WebView, DiagnosticPageSettings>? = null
+
     val passwordCaptureEnabled: Boolean
-        get() = passwordOfferEnabled || passwordAutofillEnabled
+        get() = diagnosticPageScriptsAndBridges &&
+            (passwordOfferEnabled || passwordAutofillEnabled)
 
     var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY
         internal set
@@ -143,6 +152,8 @@ class WebViewDriver(
     internal var cosmeticHandler: ScriptHandler? = null
 
     internal var mediaSignalHandler: ScriptHandler? = null
+
+    internal var mediaBridgeInstalled: Boolean = false
 
     internal var cosmeticKey: String? = null
 
@@ -256,14 +267,14 @@ class WebViewDriver(
 
     internal var mutedAutoplayHandler: ScriptHandler? = null
 
-    internal var mutedAutoplayApplied: Pair<WebView, MediaAutoplayPolicy>? = null
+    internal var mutedAutoplayApplied: Triple<WebView, MediaAutoplayPolicy, Boolean>? = null
 
     override fun dispatchMediaKey(keyCode: Int) =
         dispatchMediaKeyImpl(keyCode)
 
     internal var overflowGuardHandler: ScriptHandler? = null
 
-    internal var overflowGuardApplied: Pair<WebView, Boolean>? = null
+    internal var overflowGuardApplied: Triple<WebView, Boolean, Boolean>? = null
 
     internal var viewportScriptHandler: ScriptHandler? = null
 

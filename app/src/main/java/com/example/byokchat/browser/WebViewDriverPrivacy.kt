@@ -39,7 +39,9 @@ internal fun WebViewDriver.applyPrivacySettings(wv: WebView) {
     applySitePrivacy(wv, currentPageUrl)
     if (!documentStartSupported) return
     val whitelist = strictWhitelistProvider()
-    val key = if (privacyMode == PrivacyMode.STRICT) {
+    val key = if (diagnosticPageScriptsAndBridges &&
+        privacyMode == PrivacyMode.STRICT
+    ) {
         whitelist.sorted().joinToString(",")
     } else {
         null
