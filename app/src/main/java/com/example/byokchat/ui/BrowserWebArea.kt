@@ -75,6 +75,7 @@ import com.example.byokchat.browser.isWebViewLive
 import com.example.byokchat.browser.isWebViewVirtualHosted
 import com.example.byokchat.browser.isWebViewParkedForPlayback
 import com.example.byokchat.browser.parkWebViewForPlayback
+import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.BrowserWebArea(
@@ -159,25 +160,94 @@ internal fun ColumnScope.BrowserWebArea(
         .padding(bottom = webImeExcessPadding)
         .onSizeChanged { webAreaSize = it }
         .pointerInput(pullEnabled, webView, activeTab?.loading) {
+            pullDyPx = 0f
             if (!pullEnabled) {
-                pullDyPx = 0f
                 return@pointerInput
             }
             val wv = webView ?: return@pointerInput
             awaitPointerEventScope {
                 var downPos: Offset? = null
+                var lastPos: Offset? = null
                 var anchorPos: Offset? = null
-                var maxRawDyPx = 0f
+                var accumulatedResistedPx = 0f
+                var startedAtTop = false
+                var nonOverscrollMovesBeyondSlop = 0
+                var pullCancelled = false
+                var cachedRootAllowsPull: Boolean? = null
                 var rootAllowsPull: Boolean? = null
                 var probePending = false
+                var awaitingProbeReload = false
                 var gestureGen = 0
                 fun resetPull() {
                     anchorPos = null
-                    maxRawDyPx = 0f
-                    rootAllowsPull = null
+                    accumulatedResistedPx = 0f
+                    startedAtTop = false
+                    nonOverscrollMovesBeyondSlop = 0
+                    pullCancelled = false
+                    rootAllowsPull = cachedRootAllowsPull
                     probePending = false
+                    awaitingProbeReload = false
                     gestureGen++
                     pullDyPx = 0f
+                }
+                fun startProbeIfNeeded() {
+                    if (rootAllowsPull != null || probePending) return
+                    val tovWebView = wv as? TovWebView
+                    if (tovWebView == null) {
+                        rootAllowsPull = true
+                        return
+                    }
+                    probePending = true
+                    val gen = gestureGen
+                    val probeTabId = activeTabIdState.value
+                    val probeUrl = tabsState.value
+                        .firstOrNull { it.id == probeTabId }?.url
+                    fun probeStillCurrent(): Boolean {
+                        val tab = tabsState.value
+                            .firstOrNull { it.id == probeTabId }
+                        return gen == gestureGen &&
+                            activeTabIdState.value == probeTabId &&
+                            webViewState.value === wv &&
+                            tab != null &&
+                            tab.url == probeUrl &&
+                            !tab.loading
+                    }
+                    tovWebView
+                        .probeRootAllowsPull { allowed ->
+                            if (probeStillCurrent()) {
+                                cachedRootAllowsPull = allowed
+                                rootAllowsPull = allowed
+                                probePending = false
+                                if (!allowed) {
+                                    anchorPos = null
+                                    accumulatedResistedPx = 0f
+                                    awaitingProbeReload = false
+                                    pullDyPx = 0f
+                                } else if (awaitingProbeReload) {
+                                    awaitingProbeReload = false
+                                    pullDyPx = 0f
+                                    reloadOrStop()
+                                }
+                            } else if (gen == gestureGen) {
+                                probePending = false
+                                awaitingProbeReload = false
+                                pullDyPx = 0f
+                            }
+                        }
+                    scope.launch {
+                        kotlinx.coroutines.delay(1000)
+                        if (gen == gestureGen && probePending &&
+                            activeTabIdState.value == probeTabId &&
+                            webViewState.value === wv
+                        ) {
+                            probePending = false
+                            rootAllowsPull = false
+                            anchorPos = null
+                            accumulatedResistedPx = 0f
+                            awaitingProbeReload = false
+                            pullDyPx = 0f
+                        }
+                    }
                 }
                 while (true) {
                     val event = awaitPointerEvent(
@@ -190,66 +260,134 @@ internal fun ColumnScope.BrowserWebArea(
                     when {
                         pressed.size > 1 -> {
                             downPos = null
+                            lastPos = null
                             resetPull()
                         }
                         change.changedToDown() -> {
-                            downPos = change.position
                             resetPull()
+                            downPos = change.position
+                            lastPos = change.position
+                            startedAtTop = wv.scrollY <= 0
+                            if (startedAtTop) {
+                                startProbeIfNeeded()
+                            }
                         }
                         downPos != null && change.pressed -> {
-                            if (wv.scrollY > 0) {
-                                if (anchorPos != null) resetPull()
-                            } else if (anchorPos == null &&
-                                (wv as? TovWebView)
-                                    ?.overscrolledAtTop == true &&
-                                change.position.y - downPos!!.y >
-                                    viewConfiguration.touchSlop
+                            val down = downPos!!
+                            val previous = lastPos ?: down
+                            val dyFromDown =
+                                change.position.y - down.y
+                            val dxFromDown =
+                                change.position.x - down.x
+                            if (!startedAtTop || pullCancelled ||
+                                rootAllowsPull == false
                             ) {
-                                if (rootAllowsPull == true) {
-                                    anchorPos = change.position
-                                } else if (rootAllowsPull == null &&
-                                    !probePending
-                                ) {
-                                    probePending = true
-                                    val gen = gestureGen
-                                    (wv as? TovWebView)
-                                        ?.probeRootAllowsPull { allowed ->
-                                            if (gen == gestureGen) {
-                                                rootAllowsPull = allowed
-                                                probePending = false
-                                            }
-                                        }
-                                }
-                            }
-                            val anchor = anchorPos
-                            if (anchor == null) {
                                 pullDyPx = 0f
-                            } else {
-                                val rawDy = change.position.y -
-                                    anchor.y
-                                if (rawDy > maxRawDyPx) {
-                                    maxRawDyPx = rawDy
+                            } else if (wv.scrollY > 0) {
+                                if (anchorPos != null) {
+                                    pullCancelled = true
+                                    anchorPos = null
+                                    accumulatedResistedPx = 0f
+                                    pullDyPx = 0f
                                 }
-                                pullDyPx = PullToReloadPolicy
-                                    .resistedPullPx(
-                                        rawDy,
-                                        pullThresholdPx,
+                            } else if (anchorPos == null) {
+                                val overscrolled =
+                                    (wv as? TovWebView)
+                                        ?.overscrolledAtTop == true
+                                if (nonOverscrollMovesBeyondSlop >= 3) {
+                                    pullCancelled = true
+                                    pullDyPx = 0f
+                                } else if (overscrolled &&
+                                    dyFromDown >
+                                    viewConfiguration.touchSlop &&
+                                    dyFromDown >
+                                    kotlin.math.abs(dxFromDown)
+                                ) {
+                                    anchorPos =
+                                        if (nonOverscrollMovesBeyondSlop <= 1) {
+                                            down
+                                        } else {
+                                            previous
+                                        }
+                                    accumulatedResistedPx =
+                                        PullToReloadPolicy
+                                            .accumulateResistedPullPx(
+                                                0f,
+                                                change.position.y -
+                                                    anchorPos!!.y,
+                                                pullThresholdPx,
+                                            )
+                                    pullDyPx =
+                                        accumulatedResistedPx
+                                    startProbeIfNeeded()
+                                } else {
+                                    if (!overscrolled &&
+                                        dyFromDown >
+                                        viewConfiguration.touchSlop
+                                    ) {
+                                        nonOverscrollMovesBeyondSlop++
+                                    }
+                                    pullDyPx = 0f
+                                }
+                            } else {
+                                accumulatedResistedPx =
+                                    minOf(
+                                        PullToReloadPolicy
+                                            .accumulateResistedPullPx(
+                                                accumulatedResistedPx,
+                                                change.position.y -
+                                                    previous.y,
+                                                pullThresholdPx,
+                                            ),
+                                        PullToReloadPolicy
+                                            .resistedPullPx(
+                                                change.position.y -
+                                                    anchorPos!!.y,
+                                                pullThresholdPx,
+                                            ),
                                     )
+                                pullDyPx = accumulatedResistedPx
                             }
+                            lastPos = change.position
                         }
                         downPos != null &&
                             change.changedToUp() -> {
                             val anchor = anchorPos
-                            if (anchor != null &&
-                                PullToReloadPolicy
-                                    .shouldReload(
-                                        rawDyPx =
+                            val down = downPos!!
+                            val previous = lastPos ?: anchor
+                            val finalResistedPx = if (anchor == null) {
+                                0f
+                            } else {
+                                minOf(
+                                    PullToReloadPolicy
+                                        .accumulateResistedPullPx(
+                                            accumulatedResistedPx,
+                                            change.position.y -
+                                                (previous?.y
+                                                    ?: anchor.y),
+                                            pullThresholdPx,
+                                        ),
+                                    PullToReloadPolicy
+                                        .resistedPullPx(
                                             change.position.y -
                                                 anchor.y,
+                                            pullThresholdPx,
+                                        ),
+                                )
+                            }
+                            val shouldReload = anchor != null &&
+                                !pullCancelled &&
+                                rootAllowsPull != false &&
+                                PullToReloadPolicy
+                                    .shouldReload(
+                                        resistedPullPx =
+                                            finalResistedPx,
+                                        rawDyPx =
+                                            change.position.y -
+                                                down.y,
                                         rawDxPx =
                                             change.position.x -
-                                                anchor.x,
-                                        maxRawDyPx = maxRawDyPx,
+                                                down.x,
                                         thresholdPx =
                                             pullThresholdPx,
                                         overscrolledAtTop =
@@ -260,14 +398,25 @@ internal fun ColumnScope.BrowserWebArea(
                                                 true,
                                         enabled = pullEnabled,
                                     )
-                            ) {
-                                reloadOrStop()
-                            }
                             downPos = null
-                            resetPull()
+                            lastPos = null
+                            if (shouldReload &&
+                                rootAllowsPull == null
+                            ) {
+                                awaitingProbeReload = true
+                                anchorPos = null
+                                accumulatedResistedPx = 0f
+                                startProbeIfNeeded()
+                            } else {
+                                if (shouldReload) {
+                                    reloadOrStop()
+                                }
+                                resetPull()
+                            }
                         }
                         !change.pressed -> {
                             downPos = null
+                            lastPos = null
                             resetPull()
                         }
                     }

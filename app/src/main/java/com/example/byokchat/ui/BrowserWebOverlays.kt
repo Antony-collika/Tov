@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -207,23 +208,26 @@ internal fun BoxScope.BrowserWebOverlays(
         }
     }
 
-    if (!overlaysHiddenForScreenshot && pullDyPx > 24f) {
+    if (!overlaysHiddenForScreenshot && pullDyPx > 0f) {
         val density = LocalDensity.current
+        val pullProgress = (pullDyPx / pullThresholdPx)
+            .coerceIn(0f, 1f)
         Surface(
             color = MaterialTheme.colorScheme
                 .surfaceContainerHigh,
             shape = CircleShape,
             shadowElevation = 4.dp,
             modifier = Modifier.align(Alignment.TopCenter)
+                .graphicsLayer {
+                    alpha = 0.3f + 0.7f * pullProgress
+                }
                 .offset {
                     IntOffset(
                         0,
-                        (pullDyPx * 0.45f).toInt()
-                            .coerceAtMost(
-                                with(density) {
-                                    56.dp.roundToPx()
-                                },
-                            ),
+                        (pullDyPx * 0.625f).toInt() -
+                            with(density) {
+                                18.dp.roundToPx()
+                            },
                     )
                 }
                 .size(40.dp),
@@ -233,10 +237,7 @@ internal fun BoxScope.BrowserWebOverlays(
                 contentAlignment = Alignment.Center,
             ) {
                 CircularProgressIndicator(
-                    progress = {
-                        (pullDyPx / pullThresholdPx)
-                            .coerceIn(0f, 1f)
-                    },
+                    progress = { pullProgress },
                     modifier = Modifier.size(24.dp),
                     strokeWidth = 2.5.dp,
                 )

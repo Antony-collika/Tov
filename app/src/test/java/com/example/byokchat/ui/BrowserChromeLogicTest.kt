@@ -307,52 +307,81 @@ class BrowserChromeLogicTest {
     fun pullToReloadNeedsOverscrollAndResistedDistance() {
         val threshold = 100f
         fun reload(
+            resisted: Float = 120f,
             rawDy: Float = 240f,
             rawDx: Float = 10f,
-            maxRawDy: Float = 240f,
             overscrolled: Boolean = true,
             loading: Boolean = false,
             enabled: Boolean = true,
         ) = PullToReloadPolicy.shouldReload(
+            resistedPullPx = resisted,
             rawDyPx = rawDy, rawDxPx = rawDx,
-            maxRawDyPx = maxRawDy, thresholdPx = threshold,
+            thresholdPx = threshold,
             overscrolledAtTop = overscrolled,
             loading = loading, enabled = enabled,
         )
         assertTrue(reload())
-        assertFalse(reload(rawDy = 199f, maxRawDy = 199f))
+        assertFalse(reload(resisted = 99f))
         assertFalse(reload(overscrolled = false))
-        assertFalse(reload(rawDx = 200f))
+        assertTrue(reload(rawDx = 200f))
+        assertFalse(reload(rawDx = 240f))
         assertFalse(reload(loading = true))
         assertFalse(reload(enabled = false))
     }
 
     @Test
-    fun pullToReloadCancelsWhenPulledBack() {
+    fun pullToReloadCancelsOnlyBelowThreshold() {
         val threshold = 100f
         assertFalse(
             PullToReloadPolicy.shouldReload(
+                resistedPullPx = 75f,
                 rawDyPx = 150f, rawDxPx = 0f,
-                maxRawDyPx = 400f, thresholdPx = threshold,
-                overscrolledAtTop = true,
-                loading = false, enabled = true,
-            ),
-        )
-        assertFalse(
-            PullToReloadPolicy.shouldReload(
-                rawDyPx = 120f, rawDxPx = 0f,
-                maxRawDyPx = 400f, thresholdPx = threshold,
+                thresholdPx = threshold,
                 overscrolledAtTop = true,
                 loading = false, enabled = true,
             ),
         )
         assertTrue(
             PullToReloadPolicy.shouldReload(
+                resistedPullPx = 105f,
                 rawDyPx = 210f, rawDxPx = 0f,
-                maxRawDyPx = 400f, thresholdPx = threshold,
+                thresholdPx = threshold,
                 overscrolledAtTop = true,
                 loading = false, enabled = true,
             ),
+        )
+    }
+
+    @Test
+    fun pullToReloadAccumulatesWithResistanceAndPerUpdateCap() {
+        val threshold = 90f
+        assertEquals(
+            25f,
+            PullToReloadPolicy.accumulateResistedPullPx(
+                0f, 50f, threshold,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            30f,
+            PullToReloadPolicy.accumulateResistedPullPx(
+                0f, 1000f, threshold,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            20f,
+            PullToReloadPolicy.accumulateResistedPullPx(
+                50f, -1000f, threshold,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            PullToReloadPolicy.accumulateResistedPullPx(
+                10f, -1000f, threshold,
+            ),
+            0.001f,
         )
     }
 

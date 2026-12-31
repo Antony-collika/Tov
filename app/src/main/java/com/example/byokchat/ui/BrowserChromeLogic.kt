@@ -284,17 +284,29 @@ object PullToReloadPolicy {
     fun resistedPullPx(rawDyPx: Float, thresholdPx: Float): Float =
         (rawDyPx * RESISTANCE).coerceIn(0f, thresholdPx * 1.5f)
 
+    fun accumulateResistedPullPx(
+        currentResistedPx: Float,
+        deltaRawPx: Float,
+        thresholdPx: Float,
+    ): Float {
+        val maxDeltaResistedPx = thresholdPx / 3f
+        val deltaResistedPx = (deltaRawPx * RESISTANCE)
+            .coerceIn(-maxDeltaResistedPx, maxDeltaResistedPx)
+        return (currentResistedPx + deltaResistedPx)
+            .coerceIn(0f, thresholdPx * 1.5f)
+    }
+
     fun shouldReload(
+        resistedPullPx: Float,
         rawDyPx: Float,
         rawDxPx: Float,
-        maxRawDyPx: Float,
         thresholdPx: Float,
         overscrolledAtTop: Boolean,
         loading: Boolean,
         enabled: Boolean,
     ): Boolean =
         enabled && overscrolledAtTop && !loading &&
-            resistedPullPx(rawDyPx, thresholdPx) >= thresholdPx &&
-            rawDyPx >= maxRawDyPx * 0.5f &&
-            abs(rawDxPx) < rawDyPx * 0.6f
+            resistedPullPx >= thresholdPx &&
+            rawDyPx > 0f &&
+            abs(rawDxPx) < rawDyPx
 }

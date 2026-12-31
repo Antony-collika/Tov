@@ -64,7 +64,7 @@ class TovWebView(context: Context) : WebView(MutableContextWrapper(context)) {
 
     fun probeRootAllowsPull(callback: (Boolean) -> Unit) {
         evaluateJavascript(OVERSCROLL_ROOT_PROBE_JS) { result ->
-            callback(result != "false")
+            callback(result == "true")
         }
     }
 
