@@ -718,7 +718,7 @@ suspend fun BrowserSession.gateSiteAction(
                     actionLabel = actionLabel,
                     objectDetail = objectDetail,
                     consequence = consequence,
-                    why = "${action.label} is set to Once for " +
+                    why = "${action.label} is set to Always ask for " +
                         "${profile.host}, so it asks every time.",
                 ),
             )

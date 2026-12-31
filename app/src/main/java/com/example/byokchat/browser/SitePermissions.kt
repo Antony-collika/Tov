@@ -26,7 +26,7 @@ enum class SiteAction(val label: String) {
 enum class PermissionLevel(val label: String) {
     THIS_SITE("This site"),
     THIS_TURN("This turn"),
-    ONCE("Once"),
+    ONCE("Always ask"),
     BLOCK("Block"),
     ;
 

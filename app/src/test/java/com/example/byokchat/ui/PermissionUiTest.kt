@@ -65,7 +65,7 @@ class PermissionUiTest {
                 "Action: Upload \"a.pdf\"\n" +
                 "File: a.pdf\n" +
                 "If you allow: The file is attached.\n" +
-                "Why asking: Upload is set to Once.",
+                "Why asking: Upload is set to Always ask.",
         )
         assertEquals(
             listOf(
