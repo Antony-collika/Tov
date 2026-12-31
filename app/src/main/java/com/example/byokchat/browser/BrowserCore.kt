@@ -286,8 +286,17 @@ data class BrowserSettings(
     val offerToSavePasswords: Boolean = true,
     val passwordAutofill: Boolean = true,
     val diagnosticOverflowGuard: Boolean = true,
+    val diagnosticOverflowLayoutFix: Boolean = true,
+    val diagnosticOverflowWatchers: Boolean = true,
     val diagnosticAutoRunScripts: Boolean = true,
     val diagnosticPageScriptsAndBridges: Boolean = true,
+    val diagnosticPasswordScriptBridge: Boolean = true,
+    val diagnosticMediaPlaybackTracking: Boolean = true,
+    val diagnosticMediaAutoplayControl: Boolean = true,
+    val diagnosticDownloadBridge: Boolean = true,
+    val diagnosticCosmeticScriptBridge: Boolean = true,
+    val diagnosticPrivacyScript: Boolean = true,
+    val diagnosticAutoRunReportBridge: Boolean = true,
     val diagnosticCleanPage: Boolean = false,
 )
 
@@ -296,26 +305,48 @@ data class DiagnosticPageSettings(
     val hideNotices: Boolean,
     val forceEnableZoom: Boolean,
     val youtubeAdBlock: Boolean,
-    val overflowGuard: Boolean,
+    val overflowLayoutFix: Boolean,
+    val overflowWatchers: Boolean,
     val autoRunScripts: Boolean,
-    val pageScriptsAndBridges: Boolean,
+    val passwordScriptBridge: Boolean,
+    val mediaPlaybackTracking: Boolean,
+    val mediaAutoplayControl: Boolean,
+    val downloadBridge: Boolean,
+    val cosmeticScriptBridge: Boolean,
+    val privacyScript: Boolean,
+    val autoRunReportBridge: Boolean,
 )
 
 object DiagnosticPagePolicy {
     fun effective(settings: BrowserSettings): DiagnosticPageSettings {
         val clean = settings.diagnosticCleanPage
+        val overflow = !clean && settings.diagnosticOverflowGuard
         val bridges = !clean && settings.diagnosticPageScriptsAndBridges
+        val cosmetic = bridges && settings.diagnosticCosmeticScriptBridge
         return DiagnosticPageSettings(
             adBlock = !clean && settings.adBlock,
-            hideNotices = bridges &&
+            hideNotices = cosmetic &&
                 AdBlockingPolicy.effectiveHideNotices(
                     settings.adBlock, settings.hideNotices,
                 ),
             forceEnableZoom = !clean && settings.forceEnableZoom,
             youtubeAdBlock = !clean && settings.youtubeAdBlock,
-            overflowGuard = !clean && settings.diagnosticOverflowGuard,
+            overflowLayoutFix = overflow &&
+                settings.diagnosticOverflowLayoutFix,
+            overflowWatchers = overflow &&
+                settings.diagnosticOverflowWatchers,
             autoRunScripts = !clean && settings.diagnosticAutoRunScripts,
-            pageScriptsAndBridges = bridges,
+            passwordScriptBridge = bridges &&
+                settings.diagnosticPasswordScriptBridge,
+            mediaPlaybackTracking = bridges &&
+                settings.diagnosticMediaPlaybackTracking,
+            mediaAutoplayControl = bridges &&
+                settings.diagnosticMediaAutoplayControl,
+            downloadBridge = bridges && settings.diagnosticDownloadBridge,
+            cosmeticScriptBridge = cosmetic,
+            privacyScript = bridges && settings.diagnosticPrivacyScript,
+            autoRunReportBridge = bridges &&
+                settings.diagnosticAutoRunReportBridge,
         )
     }
 }

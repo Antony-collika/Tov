@@ -2,6 +2,7 @@
         (function(){
           try{
             window.__tovOverflowGuard=false;
+            window.__tovOverflowGuardState=null;
             var mo=window.__tovOverflowGuardObserver;
             if(mo){mo.disconnect();
               window.__tovOverflowGuardObserver=null;}

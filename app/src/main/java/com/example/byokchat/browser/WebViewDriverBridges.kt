@@ -16,7 +16,7 @@ internal fun WebViewDriver.removePageBridge(wv: WebView, name: String) {
 }
 
 internal fun WebViewDriver.applyPageDownloadBridge(wv: WebView) {
-    if (!diagnosticPageScriptsAndBridges) {
+    if (!diagnosticDownloadBridge) {
         if (pageDownloadBridgeInstalled) {
             removePageBridge(wv, "tovDownload")
             pageDownloadBridgeInstalled = false
@@ -80,7 +80,7 @@ internal fun WebViewDriver.applyPasswordCapture(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyPasswordBridge(wv: WebView) {
-    if (!diagnosticPageScriptsAndBridges) {
+    if (!diagnosticPasswordScriptBridge) {
         if (passwordBridgeInstalled) {
             removePageBridge(wv, "tovPasswords")
             passwordBridgeInstalled = false
@@ -146,7 +146,7 @@ internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyAutoRunBridge(wv: WebView) {
-    if (!diagnosticPageScriptsAndBridges) {
+    if (!diagnosticAutoRunReportBridge) {
         if (autoRunBridgeInstalled) {
             removePageBridge(wv, "tovAutoRun")
             autoRunBridgeInstalled = false
@@ -172,9 +172,16 @@ internal fun WebViewDriver.applyDiagnosticSettings(
     force: Boolean = false,
 ) {
     val effective = DiagnosticPagePolicy.effective(settings)
-    diagnosticOverflowGuard = effective.overflowGuard
+    diagnosticOverflowLayoutFix = effective.overflowLayoutFix
+    diagnosticOverflowWatchers = effective.overflowWatchers
     diagnosticAutoRunScripts = effective.autoRunScripts
-    diagnosticPageScriptsAndBridges = effective.pageScriptsAndBridges
+    diagnosticPasswordScriptBridge = effective.passwordScriptBridge
+    diagnosticMediaPlaybackTracking = effective.mediaPlaybackTracking
+    diagnosticMediaAutoplayControl = effective.mediaAutoplayControl
+    diagnosticDownloadBridge = effective.downloadBridge
+    diagnosticCosmeticScriptBridge = effective.cosmeticScriptBridge
+    diagnosticPrivacyScript = effective.privacyScript
+    diagnosticAutoRunReportBridge = effective.autoRunReportBridge
     forceEnableZoom = effective.forceEnableZoom
     youtubeAdBlock = effective.youtubeAdBlock
     adBlockEnabled = effective.adBlock

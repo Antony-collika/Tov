@@ -47,16 +47,30 @@ class WebViewDriver(
 
     var passwordAutofillEnabled: Boolean = true
 
-    var diagnosticOverflowGuard: Boolean = true
+    var diagnosticOverflowLayoutFix: Boolean = true
+
+    var diagnosticOverflowWatchers: Boolean = true
 
     var diagnosticAutoRunScripts: Boolean = true
 
-    var diagnosticPageScriptsAndBridges: Boolean = true
+    var diagnosticPasswordScriptBridge: Boolean = true
+
+    var diagnosticMediaPlaybackTracking: Boolean = true
+
+    var diagnosticMediaAutoplayControl: Boolean = true
+
+    var diagnosticDownloadBridge: Boolean = true
+
+    var diagnosticCosmeticScriptBridge: Boolean = true
+
+    var diagnosticPrivacyScript: Boolean = true
+
+    var diagnosticAutoRunReportBridge: Boolean = true
 
     internal var diagnosticApplied: Pair<WebView, DiagnosticPageSettings>? = null
 
     val passwordCaptureEnabled: Boolean
-        get() = diagnosticPageScriptsAndBridges &&
+        get() = diagnosticPasswordScriptBridge &&
             (passwordOfferEnabled || passwordAutofillEnabled)
 
     var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY
@@ -274,7 +288,7 @@ class WebViewDriver(
 
     internal var overflowGuardHandler: ScriptHandler? = null
 
-    internal var overflowGuardApplied: Triple<WebView, Boolean, Boolean>? = null
+    internal var overflowGuardApplied: Pair<WebView, String>? = null
 
     internal var viewportScriptHandler: ScriptHandler? = null
 

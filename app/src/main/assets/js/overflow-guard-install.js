@@ -4,6 +4,13 @@
             if(window.__tovOverflowGuard)return;
             if(${cloudflareCheck})return;
             window.__tovOverflowGuard=true;
+            var guardState={};
+            window.__tovOverflowGuardState=guardState;
+            function guardActive(){
+              return window.__tovOverflowGuardState===guardState;
+            }
+            var layoutFix=${layoutFix};
+            var watchers=${watchers};
             var timer=null;
             var scans=0;
             var checks=0;
@@ -18,6 +25,7 @@
               return w-window.innerWidth;
             }
             function setRootClip(on){
+              if(!layoutFix)on=false;
               if(on&&!clipStyle){
                 clipStyle=document.createElement('style');
                 clipStyle.id='tov-overflow-clip';
@@ -49,6 +57,7 @@
               return false;
             }
             function clampWide(){
+              if(!layoutFix)return 0;
               var vw=window.innerWidth;
               if(!document.body||vw<=0)return 0;
               var els=document.body.querySelectorAll('*');
@@ -86,6 +95,7 @@
               return clamped;
             }
             function check(){
+              if(!guardActive())return;
               timer=null;
               checks++;
               try{
@@ -107,19 +117,19 @@
                 lastOverflow=overflow;
                 if(overflow<=2){
                   setRootClip(false);
-                  if(window.scrollX>0){
+                  if(layoutFix&&window.scrollX>0){
                     window.scrollTo(0,window.scrollY);
                   }
                 }else if(overflow>24){
                   setRootClip(true);
-                  if(window.scrollX>0){
+                  if(layoutFix&&window.scrollX>0){
                     window.scrollTo(0,window.scrollY);
                   }
                 }
               }catch(e){}
             }
             function schedule(){
-              if(timer)return;
+              if(!guardActive()||timer)return;
               var wait=checks<6?700:(checks<16?2000:5000);
               timer=setTimeout(function(){
                 if(window.requestIdleCallback){
@@ -130,18 +140,20 @@
                 }
               },wait);
             }
-            try{
-              var mo=new MutationObserver(function(){schedule();});
-              mo.observe(document.documentElement,
-                {subtree:true,childList:true});
-              window.__tovOverflowGuardObserver=mo;
-            }catch(e){}
-            window.addEventListener('resize',function(){
-              checks=0;lastOverflow=-1;schedule();
-            });
-            window.addEventListener('orientationchange',function(){
-              checks=0;lastOverflow=-1;schedule();
-            });
+            if(watchers){
+              try{
+                var mo=new MutationObserver(function(){schedule();});
+                mo.observe(document.documentElement,
+                  {subtree:true,childList:true});
+                window.__tovOverflowGuardObserver=mo;
+              }catch(e){}
+              window.addEventListener('resize',function(){
+                checks=0;lastOverflow=-1;schedule();
+              });
+              window.addEventListener('orientationchange',function(){
+                checks=0;lastOverflow=-1;schedule();
+              });
+            }
             if(document.readyState==='complete'){
               schedule();
             }else{

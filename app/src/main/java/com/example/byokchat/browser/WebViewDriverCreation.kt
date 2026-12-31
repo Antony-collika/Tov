@@ -171,7 +171,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageUrl = url
             blockedOnPage.set(0)
             applySitePrivacy(view, url)
-            if (!documentStartSupported && diagnosticPageScriptsAndBridges && strictFor(url)) {
+            if (!documentStartSupported && diagnosticPrivacyScript && strictFor(url)) {
                 runCatching {
                     view.evaluateJavascript(
                         PrivacyPolicy.gpcScript(strictWhitelistProvider()),
@@ -194,13 +194,20 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             ) {
                 runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
             }
-            if (diagnosticPageScriptsAndBridges && (adBlockEnabled || hideNotices) && !documentStartSupported) {
+            if (diagnosticCosmeticScriptBridge && (adBlockEnabled || hideNotices) && !documentStartSupported) {
                 runCatching { view.evaluateJavascript(cosmeticScript(), null) }
             }
-            if (!desktopSite && diagnosticOverflowGuard && !documentStartSupported) {
+            if (!desktopSite &&
+                (diagnosticOverflowLayoutFix || diagnosticOverflowWatchers) &&
+                !documentStartSupported
+            ) {
                 runCatching {
                     view.evaluateJavascript(
-                        HorizontalOverflowGuard.INSTALL_JS, null,
+                        HorizontalOverflowGuard.installJs(
+                            diagnosticOverflowLayoutFix,
+                            diagnosticOverflowWatchers,
+                        ),
+                        null,
                     )
                 }
             }
@@ -225,8 +232,10 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                     )
                 }
             }
-            if (!documentStartSupported && diagnosticPageScriptsAndBridges) {
+            if (!documentStartSupported && diagnosticMediaPlaybackTracking) {
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
+            }
+            if (!documentStartSupported && diagnosticMediaAutoplayControl) {
                 if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                     runCatching {
                         view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
@@ -272,7 +281,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageHost = AddressInput.hostOf(url)
             currentPageUrl = url
             applyCosmeticFallback(view, url)
-            if (diagnosticPageScriptsAndBridges) {
+            if (diagnosticMediaPlaybackTracking) {
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
             }
             applyPendingRestoredState(view, url)

@@ -640,6 +640,132 @@ internal fun BrowserSettingsOverlay(
                                         )
                                     }
                                 }
+                                SectionTitle("Overflow guard details")
+                                BrowserSettingsCard {
+                                    BrowserToggleRow(
+                                        "Overflow layout fix",
+                                        "Clamp wide elements, clip root overflow and correct horizontal scroll.",
+                                        draft.diagnosticOverflowLayoutFix,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticOverflowGuard,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticOverflowLayoutFix = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Overflow watchers",
+                                        "Watch page changes, resize and orientation, then check again.",
+                                        draft.diagnosticOverflowWatchers,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticOverflowGuard,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticOverflowWatchers = it,
+                                            ),
+                                        )
+                                    }
+                                }
+                                SectionTitle("Tov script and bridge details")
+                                BrowserSettingsCard {
+                                    BrowserToggleRow(
+                                        "Password script and bridge", null,
+                                        draft.diagnosticPasswordScriptBridge,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticPasswordScriptBridge = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Media playback tracking",
+                                        "Watch whether page media is playing or stopped.",
+                                        draft.diagnosticMediaPlaybackTracking,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticMediaPlaybackTracking = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Media autoplay control",
+                                        "Control muted autoplay in the page.",
+                                        draft.diagnosticMediaAutoplayControl,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticMediaAutoplayControl = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Download bridge", null,
+                                        draft.diagnosticDownloadBridge,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticDownloadBridge = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Cosmetic script and bridge",
+                                        "Hide page elements from ad and notice rules.",
+                                        draft.diagnosticCosmeticScriptBridge,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticCosmeticScriptBridge = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Privacy GPC script", null,
+                                        draft.diagnosticPrivacyScript,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticPrivacyScript = it,
+                                            ),
+                                        )
+                                    }
+                                    SettingsRowDivider()
+                                    BrowserToggleRow(
+                                        "Auto-run report bridge", null,
+                                        draft.diagnosticAutoRunReportBridge,
+                                        enabled = !draft.diagnosticCleanPage &&
+                                            draft.diagnosticPageScriptsAndBridges,
+                                    ) {
+                                        saveSettings(
+                                            draft.copy(
+                                                diagnosticAutoRunReportBridge = it,
+                                            ),
+                                        )
+                                    }
+                                }
                                 BrowserSettingsFootnote(
                                     "Temporary test switches. Reload the page after " +
                                         "changing one, then turn mechanisms back on " +

@@ -16,11 +16,11 @@ internal fun WebViewDriver.setMediaAutoplayPolicyImpl(policy: MediaAutoplayPolic
 }
 
 internal fun WebViewDriver.applyMutedAutoplay(wv: WebView) {
-    val key = Triple(wv, mediaAutoplayPolicy, diagnosticPageScriptsAndBridges)
+    val key = Triple(wv, mediaAutoplayPolicy, diagnosticMediaAutoplayControl)
     if (mutedAutoplayApplied == key) return
     mutedAutoplayApplied = key
     wv.settings.mediaPlaybackRequiresUserGesture = false
-    if (diagnosticPageScriptsAndBridges &&
+    if (diagnosticMediaAutoplayControl &&
         mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY
     ) {
         if (documentStartSupported && mutedAutoplayHandler == null) {
@@ -54,23 +54,31 @@ internal fun WebViewDriver.applyDisplaySettings() {
 }
 
 internal fun WebViewDriver.applyOverflowGuard(wv: WebView) {
-    val key = Triple(wv, desktopSite, diagnosticOverflowGuard)
+    val key = wv to "$desktopSite|$diagnosticOverflowLayoutFix|" +
+        diagnosticOverflowWatchers
     if (overflowGuardApplied == key) return
     overflowGuardApplied = key
-    if (!desktopSite && diagnosticOverflowGuard) {
-        if (documentStartSupported && overflowGuardHandler == null) {
+    runCatching { overflowGuardHandler?.remove() }
+    overflowGuardHandler = null
+    if (!desktopSite &&
+        (diagnosticOverflowLayoutFix || diagnosticOverflowWatchers)
+    ) {
+        val script = HorizontalOverflowGuard.installJs(
+            diagnosticOverflowLayoutFix,
+            diagnosticOverflowWatchers,
+        )
+        if (documentStartSupported) {
             overflowGuardHandler = runCatching {
                 WebViewCompat.addDocumentStartJavaScript(
-                    wv, HorizontalOverflowGuard.INSTALL_JS, setOf("*"),
+                    wv, script, setOf("*"),
                 )
             }.getOrNull()
         }
         runCatching {
-            wv.evaluateJavascript(HorizontalOverflowGuard.INSTALL_JS, null)
+            wv.evaluateJavascript(HorizontalOverflowGuard.REMOVE_JS, null)
         }
+        runCatching { wv.evaluateJavascript(script, null) }
     } else {
-        runCatching { overflowGuardHandler?.remove() }
-        overflowGuardHandler = null
         runCatching {
             wv.evaluateJavascript(HorizontalOverflowGuard.REMOVE_JS, null)
         }

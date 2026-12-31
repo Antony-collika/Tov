@@ -938,12 +938,48 @@ class BrowserStore(context: Context) : UserScriptStore {
             diagnosticOverflowGuard = o.optBoolean(
                 "diagnosticOverflowGuard", defaults.diagnosticOverflowGuard,
             ),
+            diagnosticOverflowLayoutFix = o.optBoolean(
+                "diagnosticOverflowLayoutFix",
+                defaults.diagnosticOverflowLayoutFix,
+            ),
+            diagnosticOverflowWatchers = o.optBoolean(
+                "diagnosticOverflowWatchers",
+                defaults.diagnosticOverflowWatchers,
+            ),
             diagnosticAutoRunScripts = o.optBoolean(
                 "diagnosticAutoRunScripts", defaults.diagnosticAutoRunScripts,
             ),
             diagnosticPageScriptsAndBridges = o.optBoolean(
                 "diagnosticPageScriptsAndBridges",
                 defaults.diagnosticPageScriptsAndBridges,
+            ),
+            diagnosticPasswordScriptBridge = o.optBoolean(
+                "diagnosticPasswordScriptBridge",
+                defaults.diagnosticPasswordScriptBridge,
+            ),
+            diagnosticMediaPlaybackTracking = o.optBoolean(
+                "diagnosticMediaPlaybackTracking",
+                defaults.diagnosticMediaPlaybackTracking,
+            ),
+            diagnosticMediaAutoplayControl = o.optBoolean(
+                "diagnosticMediaAutoplayControl",
+                defaults.diagnosticMediaAutoplayControl,
+            ),
+            diagnosticDownloadBridge = o.optBoolean(
+                "diagnosticDownloadBridge",
+                defaults.diagnosticDownloadBridge,
+            ),
+            diagnosticCosmeticScriptBridge = o.optBoolean(
+                "diagnosticCosmeticScriptBridge",
+                defaults.diagnosticCosmeticScriptBridge,
+            ),
+            diagnosticPrivacyScript = o.optBoolean(
+                "diagnosticPrivacyScript",
+                defaults.diagnosticPrivacyScript,
+            ),
+            diagnosticAutoRunReportBridge = o.optBoolean(
+                "diagnosticAutoRunReportBridge",
+                defaults.diagnosticAutoRunReportBridge,
             ),
             diagnosticCleanPage = o.optBoolean(
                 "diagnosticCleanPage", defaults.diagnosticCleanPage,
@@ -1008,10 +1044,40 @@ class BrowserStore(context: Context) : UserScriptStore {
             .put("offerToSavePasswords", s.offerToSavePasswords)
             .put("passwordAutofill", s.passwordAutofill)
             .put("diagnosticOverflowGuard", s.diagnosticOverflowGuard)
+            .put(
+                "diagnosticOverflowLayoutFix",
+                s.diagnosticOverflowLayoutFix,
+            )
+            .put(
+                "diagnosticOverflowWatchers",
+                s.diagnosticOverflowWatchers,
+            )
             .put("diagnosticAutoRunScripts", s.diagnosticAutoRunScripts)
             .put(
                 "diagnosticPageScriptsAndBridges",
                 s.diagnosticPageScriptsAndBridges,
+            )
+            .put(
+                "diagnosticPasswordScriptBridge",
+                s.diagnosticPasswordScriptBridge,
+            )
+            .put(
+                "diagnosticMediaPlaybackTracking",
+                s.diagnosticMediaPlaybackTracking,
+            )
+            .put(
+                "diagnosticMediaAutoplayControl",
+                s.diagnosticMediaAutoplayControl,
+            )
+            .put("diagnosticDownloadBridge", s.diagnosticDownloadBridge)
+            .put(
+                "diagnosticCosmeticScriptBridge",
+                s.diagnosticCosmeticScriptBridge,
+            )
+            .put("diagnosticPrivacyScript", s.diagnosticPrivacyScript)
+            .put(
+                "diagnosticAutoRunReportBridge",
+                s.diagnosticAutoRunReportBridge,
             )
             .put("diagnosticCleanPage", s.diagnosticCleanPage)
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
