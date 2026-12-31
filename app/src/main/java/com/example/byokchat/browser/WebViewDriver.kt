@@ -47,30 +47,30 @@ class WebViewDriver(
 
     var passwordAutofillEnabled: Boolean = true
 
-    var diagnosticOverflowLayoutFix: Boolean = true
+    var convenienceOverflowLayoutFix: Boolean = true
 
-    var diagnosticOverflowWatchers: Boolean = true
+    var convenienceOverflowWatchers: Boolean = true
 
-    var diagnosticAutoRunScripts: Boolean = true
+    var convenienceAutoRunScripts: Boolean = true
 
-    var diagnosticPasswordScriptBridge: Boolean = true
+    var conveniencePasswordScriptBridge: Boolean = true
 
-    var diagnosticMediaPlaybackTracking: Boolean = true
+    var convenienceMediaPlaybackTracking: Boolean = true
 
-    var diagnosticMediaAutoplayControl: Boolean = true
+    var convenienceMediaAutoplayControl: Boolean = true
 
-    var diagnosticDownloadBridge: Boolean = true
+    var convenienceDownloadBridge: Boolean = true
 
-    var diagnosticCosmeticScriptBridge: Boolean = true
+    var convenienceCosmeticScriptBridge: Boolean = true
 
-    var diagnosticPrivacyScript: Boolean = true
+    var conveniencePrivacyScript: Boolean = true
 
-    var diagnosticAutoRunReportBridge: Boolean = true
+    var convenienceAutoRunReportBridge: Boolean = true
 
-    internal var diagnosticApplied: Pair<WebView, DiagnosticPageSettings>? = null
+    internal var pageConvenienceApplied: Pair<WebView, PageConvenienceSettings>? = null
 
     val passwordCaptureEnabled: Boolean
-        get() = diagnosticPasswordScriptBridge &&
+        get() = conveniencePasswordScriptBridge &&
             (passwordOfferEnabled || passwordAutofillEnabled)
 
     var mediaAutoplayPolicy: MediaAutoplayPolicy = MediaAutoplayPolicy.MUTED_ONLY

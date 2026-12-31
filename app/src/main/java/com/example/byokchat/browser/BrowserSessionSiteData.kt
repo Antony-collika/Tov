@@ -3,6 +3,8 @@ package com.example.byokchat.browser
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebViewDatabase
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 
 internal fun BrowserSession.gateSettings(): BrowserSettings =
@@ -135,13 +137,44 @@ fun BrowserSession.saveBrowserSettings(settings: BrowserSettings) {
         d.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
         d.autoTypingHesitationSpeedMultiplier =
             settings.autoTypingHesitationSpeedMultiplier
-        d.applyDiagnosticSettings(settings, force = true)
+        d.applyPageConvenienceSettings(settings, force = true)
     }
     refreshAutoRunScripts()
     if (settings.scriptScope != scriptScopeWas ||
-        !DiagnosticPagePolicy.effective(settings).autoRunScripts
+        !PageConveniencePolicy.effective(settings).autoRunScripts
     ) {
         stopAllAutoRunRuns()
+    }
+    if (settings.troublePauseUntilMs > System.currentTimeMillis() &&
+        settings.troublePauseUntilMs != troublePauseArmedUntil
+    ) {
+        troublePauseTabId = viewedTabIdInternal
+    }
+    armTroublePauseExpiry(settings)
+}
+
+internal fun BrowserSession.armTroublePauseExpiry(settings: BrowserSettings) {
+    troublePauseJob?.cancel()
+    troublePauseJob = null
+    troublePauseArmedUntil = settings.troublePauseUntilMs
+    val until = settings.troublePauseUntilMs
+    val waitMs = until - System.currentTimeMillis()
+    if (until != PageConveniencePolicy.UNTIL_TURNED_BACK_ON && waitMs > 0) {
+        if (troublePauseTabId == null) troublePauseTabId = viewedTabIdInternal
+        troublePauseJob = scope.launch {
+            delay(waitMs)
+            if (browserSettings().troublePauseUntilMs == until) {
+                val tabId = troublePauseTabId
+                saveBrowserSettings(
+                    browserSettings().copy(troublePauseUntilMs = 0L),
+                )
+                if (tabId != null && tabId == viewedTabIdInternal &&
+                    ownership.value == BrowserOwnership.UserDriving
+                ) {
+                    reload(agentDriven = false)
+                }
+            }
+        }
     }
 }
 

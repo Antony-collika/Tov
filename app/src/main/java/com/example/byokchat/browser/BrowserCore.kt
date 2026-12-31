@@ -285,22 +285,10 @@ data class BrowserSettings(
     val agentWebOnboardingDone: Boolean = false,
     val offerToSavePasswords: Boolean = true,
     val passwordAutofill: Boolean = true,
-    val diagnosticOverflowGuard: Boolean = true,
-    val diagnosticOverflowLayoutFix: Boolean = true,
-    val diagnosticOverflowWatchers: Boolean = true,
-    val diagnosticAutoRunScripts: Boolean = true,
-    val diagnosticPageScriptsAndBridges: Boolean = true,
-    val diagnosticPasswordScriptBridge: Boolean = true,
-    val diagnosticMediaPlaybackTracking: Boolean = true,
-    val diagnosticMediaAutoplayControl: Boolean = true,
-    val diagnosticDownloadBridge: Boolean = true,
-    val diagnosticCosmeticScriptBridge: Boolean = true,
-    val diagnosticPrivacyScript: Boolean = true,
-    val diagnosticAutoRunReportBridge: Boolean = true,
-    val diagnosticCleanPage: Boolean = false,
+    val troublePauseUntilMs: Long = 0L,
 )
 
-data class DiagnosticPageSettings(
+data class PageConvenienceSettings(
     val adBlock: Boolean,
     val hideNotices: Boolean,
     val forceEnableZoom: Boolean,
@@ -317,36 +305,34 @@ data class DiagnosticPageSettings(
     val autoRunReportBridge: Boolean,
 )
 
-object DiagnosticPagePolicy {
-    fun effective(settings: BrowserSettings): DiagnosticPageSettings {
-        val clean = settings.diagnosticCleanPage
-        val overflow = !clean && settings.diagnosticOverflowGuard
-        val bridges = !clean && settings.diagnosticPageScriptsAndBridges
-        val cosmetic = bridges && settings.diagnosticCosmeticScriptBridge
-        return DiagnosticPageSettings(
-            adBlock = !clean && settings.adBlock,
-            hideNotices = cosmetic &&
-                AdBlockingPolicy.effectiveHideNotices(
-                    settings.adBlock, settings.hideNotices,
-                ),
-            forceEnableZoom = !clean && settings.forceEnableZoom,
-            youtubeAdBlock = !clean && settings.youtubeAdBlock,
-            overflowLayoutFix = overflow &&
-                settings.diagnosticOverflowLayoutFix,
-            overflowWatchers = overflow &&
-                settings.diagnosticOverflowWatchers,
-            autoRunScripts = !clean && settings.diagnosticAutoRunScripts,
-            passwordScriptBridge = bridges &&
-                settings.diagnosticPasswordScriptBridge,
-            mediaPlaybackTracking = bridges &&
-                settings.diagnosticMediaPlaybackTracking,
-            mediaAutoplayControl = bridges &&
-                settings.diagnosticMediaAutoplayControl,
-            downloadBridge = bridges && settings.diagnosticDownloadBridge,
-            cosmeticScriptBridge = cosmetic,
-            privacyScript = bridges && settings.diagnosticPrivacyScript,
-            autoRunReportBridge = bridges &&
-                settings.diagnosticAutoRunReportBridge,
+object PageConveniencePolicy {
+    const val UNTIL_TURNED_BACK_ON: Long = Long.MAX_VALUE
+
+    fun paused(settings: BrowserSettings, nowMs: Long): Boolean =
+        settings.troublePauseUntilMs > nowMs
+
+    fun effective(
+        settings: BrowserSettings,
+        nowMs: Long = System.currentTimeMillis(),
+    ): PageConvenienceSettings {
+        val on = !paused(settings, nowMs)
+        return PageConvenienceSettings(
+            adBlock = on && settings.adBlock,
+            hideNotices = on && AdBlockingPolicy.effectiveHideNotices(
+                settings.adBlock, settings.hideNotices,
+            ),
+            forceEnableZoom = on && settings.forceEnableZoom,
+            youtubeAdBlock = on && settings.youtubeAdBlock,
+            overflowLayoutFix = on,
+            overflowWatchers = on,
+            autoRunScripts = on,
+            passwordScriptBridge = on,
+            mediaPlaybackTracking = on,
+            mediaAutoplayControl = on,
+            downloadBridge = on,
+            cosmeticScriptBridge = on,
+            privacyScript = on,
+            autoRunReportBridge = on,
         )
     }
 }

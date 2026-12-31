@@ -16,11 +16,11 @@ internal fun WebViewDriver.setMediaAutoplayPolicyImpl(policy: MediaAutoplayPolic
 }
 
 internal fun WebViewDriver.applyMutedAutoplay(wv: WebView) {
-    val key = Triple(wv, mediaAutoplayPolicy, diagnosticMediaAutoplayControl)
+    val key = Triple(wv, mediaAutoplayPolicy, convenienceMediaAutoplayControl)
     if (mutedAutoplayApplied == key) return
     mutedAutoplayApplied = key
     wv.settings.mediaPlaybackRequiresUserGesture = false
-    if (diagnosticMediaAutoplayControl &&
+    if (convenienceMediaAutoplayControl &&
         mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY
     ) {
         if (documentStartSupported && mutedAutoplayHandler == null) {
@@ -54,18 +54,18 @@ internal fun WebViewDriver.applyDisplaySettings() {
 }
 
 internal fun WebViewDriver.applyOverflowGuard(wv: WebView) {
-    val key = wv to "$desktopSite|$diagnosticOverflowLayoutFix|" +
-        diagnosticOverflowWatchers
+    val key = wv to "$desktopSite|$convenienceOverflowLayoutFix|" +
+        convenienceOverflowWatchers
     if (overflowGuardApplied == key) return
     overflowGuardApplied = key
     runCatching { overflowGuardHandler?.remove() }
     overflowGuardHandler = null
     if (!desktopSite &&
-        (diagnosticOverflowLayoutFix || diagnosticOverflowWatchers)
+        (convenienceOverflowLayoutFix || convenienceOverflowWatchers)
     ) {
         val script = HorizontalOverflowGuard.installJs(
-            diagnosticOverflowLayoutFix,
-            diagnosticOverflowWatchers,
+            convenienceOverflowLayoutFix,
+            convenienceOverflowWatchers,
         )
         if (documentStartSupported) {
             overflowGuardHandler = runCatching {

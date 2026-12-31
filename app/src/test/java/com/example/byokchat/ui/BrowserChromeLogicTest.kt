@@ -13,7 +13,7 @@ import org.junit.Test
 class BrowserChromeLogicTest {
 
     @Test
-    fun settingsGroupsAreBasicsAdvancedAgentWithTemporaryDiagnostics() {
+    fun settingsGroupsAreBasicsAdvancedAgentWithTroubleTurnOff() {
         val groups = BrowserSettingsHierarchy.groups
         assertEquals(listOf("Basics", "Advanced", "Agent"), groups.map { it.title })
         assertEquals(
@@ -31,7 +31,7 @@ class BrowserChromeLogicTest {
                 BrowserSettingsPage.TABS,
                 BrowserSettingsPage.DISPLAY,
                 BrowserSettingsPage.USER_AGENT,
-                BrowserSettingsPage.DIAGNOSTICS,
+                BrowserSettingsPage.TROUBLE,
             ),
             groups[1].pages,
         )
@@ -52,7 +52,7 @@ class BrowserChromeLogicTest {
         )
         val allTitles = groups.flatMap { it.pages }.map { it.title }
         assertTrue(allTitles.none { it.contains("Verification") })
-        assertTrue("Temporary diagnostics" in allTitles)
+        assertTrue("Trouble? Turn this off 👉" in allTitles)
         assertTrue("Agent log" in allTitles)
         assertTrue("Action checker" !in allTitles)
         assertEquals(

@@ -217,7 +217,7 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
             driver.autoTypingGapSpeedMultiplier = settings.autoTypingGapSpeedMultiplier
             driver.autoTypingHesitationSpeedMultiplier =
                 settings.autoTypingHesitationSpeedMultiplier
-            driver.applyDiagnosticSettings(settings)
+            driver.applyPageConvenienceSettings(settings)
             driver.onAgentTap = { x, y ->
                 _agentTapIndicator.value =
                     AgentTapIndicator(tab.id, x, y, ++agentTapSeq, System.currentTimeMillis())

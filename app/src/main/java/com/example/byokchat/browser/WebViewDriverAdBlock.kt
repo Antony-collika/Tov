@@ -28,9 +28,9 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
     }
     applyCosmeticBridge(wv)
     if (!documentStartSupported) return
-    val key = "$adBlockEnabled|$hideNotices|$diagnosticCosmeticScriptBridge|" +
+    val key = "$adBlockEnabled|$hideNotices|$convenienceCosmeticScriptBridge|" +
         adBlockAllowlistProvider().sorted()
-    if (diagnosticCosmeticScriptBridge &&
+    if (convenienceCosmeticScriptBridge &&
         (adBlockEnabled || hideNotices) &&
         (cosmeticHandler == null || cosmeticKey != key)
     ) {
@@ -39,7 +39,7 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
             WebViewCompat.addDocumentStartJavaScript(wv, cosmeticScript(), setOf("*"))
         }.getOrNull()
         cosmeticKey = key
-    } else if ((!diagnosticCosmeticScriptBridge ||
+    } else if ((!convenienceCosmeticScriptBridge ||
             (!adBlockEnabled && !hideNotices)) && cosmeticHandler != null
     ) {
         runCatching { cosmeticHandler?.remove() }
@@ -49,7 +49,7 @@ internal fun WebViewDriver.applyAdBlock(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyCosmeticBridge(wv: WebView) {
-    if (!diagnosticCosmeticScriptBridge ||
+    if (!convenienceCosmeticScriptBridge ||
         (!adBlockEnabled && !hideNotices)
     ) {
         if (cosmeticBridgeInstalled) {
@@ -80,7 +80,7 @@ internal fun WebViewDriver.applyCosmeticBridge(wv: WebView) {
 }
 
 internal fun WebViewDriver.cosmeticReply(data: String, originHost: String): String? {
-    if (!diagnosticCosmeticScriptBridge) return null
+    if (!convenienceCosmeticScriptBridge) return null
     if (!adBlockEnabled && !hideNotices) return null
     if (originHost.isBlank()) return null
     if (CloudflareChallenge.isChallengeHost(originHost)) return null
@@ -130,7 +130,7 @@ internal fun WebViewDriver.cosmeticReply(data: String, originHost: String): Stri
 
 internal fun WebViewDriver.applyCosmeticFallback(view: WebView, url: String) {
     if (webMessageListenerSupported) return
-    if (!diagnosticCosmeticScriptBridge) return
+    if (!convenienceCosmeticScriptBridge) return
     if (!adBlockEnabled && !hideNotices) return
     if (CloudflareChallenge.isChallengeUrl(url)) return
     val host = AddressInput.hostOf(url)
@@ -146,7 +146,7 @@ internal fun WebViewDriver.applyCosmeticFallback(view: WebView, url: String) {
 }
 
 internal fun WebViewDriver.applyMediaSignal(wv: WebView) {
-    if (!diagnosticMediaPlaybackTracking) {
+    if (!convenienceMediaPlaybackTracking) {
         if (mediaBridgeInstalled) {
             removePageBridge(wv, "tovMedia")
             mediaBridgeInstalled = false

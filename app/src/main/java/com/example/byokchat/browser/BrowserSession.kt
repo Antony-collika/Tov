@@ -118,6 +118,12 @@ class BrowserSession(
 
     internal var quickBatchActive = false
 
+    internal var troublePauseJob: Job? = null
+
+    internal var troublePauseTabId: String? = null
+
+    internal var troublePauseArmedUntil: Long = 0L
+
     internal var quickBatchContext: QuickBatchContext? = null
 
     internal var forceFullNextSnapshot = false
@@ -511,6 +517,7 @@ class BrowserSession(
                 .maxByOrNull { it.lastUsedAt }?.id
         }
         updateTabsFlow()
+        armTroublePauseExpiry(browserSettings())
         scope.launch {
             combine(_ownership, _taskBrief) { ownership, taskBrief ->
                 ownership to taskBrief

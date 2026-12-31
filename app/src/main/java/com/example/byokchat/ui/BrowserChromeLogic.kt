@@ -21,7 +21,7 @@ enum class BrowserSettingsPage(val title: String) {
     TABS("Tabs"),
     DISPLAY("Display & accessibility"),
     USER_AGENT("User agent"),
-    DIAGNOSTICS("Temporary diagnostics"),
+    TROUBLE("Trouble? Turn this off 👉"),
     AGENT_PERMISSIONS("Agent access"),
     AGENT_SITES("Sites and permissions"),
     AGENT_FIELD_RULES("Field filling rules"),
@@ -56,7 +56,7 @@ object BrowserSettingsHierarchy {
                 BrowserSettingsPage.TABS,
                 BrowserSettingsPage.DISPLAY,
                 BrowserSettingsPage.USER_AGENT,
-                BrowserSettingsPage.DIAGNOSTICS,
+                BrowserSettingsPage.TROUBLE,
             ),
         ),
         BrowserSettingsGroup(

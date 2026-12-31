@@ -171,7 +171,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageUrl = url
             blockedOnPage.set(0)
             applySitePrivacy(view, url)
-            if (!documentStartSupported && diagnosticPrivacyScript && strictFor(url)) {
+            if (!documentStartSupported && conveniencePrivacyScript && strictFor(url)) {
                 runCatching {
                     view.evaluateJavascript(
                         PrivacyPolicy.gpcScript(strictWhitelistProvider()),
@@ -194,18 +194,18 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             ) {
                 runCatching { view.evaluateJavascript(YoutubeAdBlock.SCRIPT, null) }
             }
-            if (diagnosticCosmeticScriptBridge && (adBlockEnabled || hideNotices) && !documentStartSupported) {
+            if (convenienceCosmeticScriptBridge && (adBlockEnabled || hideNotices) && !documentStartSupported) {
                 runCatching { view.evaluateJavascript(cosmeticScript(), null) }
             }
             if (!desktopSite &&
-                (diagnosticOverflowLayoutFix || diagnosticOverflowWatchers) &&
+                (convenienceOverflowLayoutFix || convenienceOverflowWatchers) &&
                 !documentStartSupported
             ) {
                 runCatching {
                     view.evaluateJavascript(
                         HorizontalOverflowGuard.installJs(
-                            diagnosticOverflowLayoutFix,
-                            diagnosticOverflowWatchers,
+                            convenienceOverflowLayoutFix,
+                            convenienceOverflowWatchers,
                         ),
                         null,
                     )
@@ -232,17 +232,17 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                     )
                 }
             }
-            if (!documentStartSupported && diagnosticMediaPlaybackTracking) {
+            if (!documentStartSupported && convenienceMediaPlaybackTracking) {
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
             }
-            if (!documentStartSupported && diagnosticMediaAutoplayControl) {
+            if (!documentStartSupported && convenienceMediaAutoplayControl) {
                 if (mediaAutoplayPolicy == MediaAutoplayPolicy.MUTED_ONLY) {
                     runCatching {
                         view.evaluateJavascript(MutedAutoplay.INSTALL_JS, null)
                     }
                 }
             }
-            if (!documentStartSupported && diagnosticAutoRunScripts) {
+            if (!documentStartSupported && convenienceAutoRunScripts) {
                 runCatching {
                     autoRunProvider().forEach { registration ->
                         runCatching {
@@ -281,7 +281,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
             currentPageHost = AddressInput.hostOf(url)
             currentPageUrl = url
             applyCosmeticFallback(view, url)
-            if (diagnosticMediaPlaybackTracking) {
+            if (convenienceMediaPlaybackTracking) {
                 runCatching { view.evaluateJavascript(MEDIA_SIGNAL_JS, null) }
             }
             applyPendingRestoredState(view, url)
@@ -358,7 +358,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
                 overflowGuardApplied = null
                 viewportScriptHandler = null
                 viewportScriptApplied = null
-                diagnosticApplied = null
+                pageConvenienceApplied = null
             }
             runCatching { view.destroy() }
             return true

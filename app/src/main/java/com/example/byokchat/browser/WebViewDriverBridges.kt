@@ -16,7 +16,7 @@ internal fun WebViewDriver.removePageBridge(wv: WebView, name: String) {
 }
 
 internal fun WebViewDriver.applyPageDownloadBridge(wv: WebView) {
-    if (!diagnosticDownloadBridge) {
+    if (!convenienceDownloadBridge) {
         if (pageDownloadBridgeInstalled) {
             removePageBridge(wv, "tovDownload")
             pageDownloadBridgeInstalled = false
@@ -80,7 +80,7 @@ internal fun WebViewDriver.applyPasswordCapture(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyPasswordBridge(wv: WebView) {
-    if (!diagnosticPasswordScriptBridge) {
+    if (!conveniencePasswordScriptBridge) {
         if (passwordBridgeInstalled) {
             removePageBridge(wv, "tovPasswords")
             passwordBridgeInstalled = false
@@ -123,7 +123,7 @@ internal fun WebViewDriver.applyAutoRunScripts() {
 internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
     applyAutoRunBridge(wv)
     if (!documentStartSupported) return
-    val desired = if (diagnosticAutoRunScripts) {
+    val desired = if (convenienceAutoRunScripts) {
         runCatching { autoRunProvider() }
             .getOrDefault(emptyList())
             .associateBy { it.key }
@@ -146,7 +146,7 @@ internal fun WebViewDriver.applyAutoRunScripts(wv: WebView) {
 }
 
 internal fun WebViewDriver.applyAutoRunBridge(wv: WebView) {
-    if (!diagnosticAutoRunReportBridge) {
+    if (!convenienceAutoRunReportBridge) {
         if (autoRunBridgeInstalled) {
             removePageBridge(wv, "tovAutoRun")
             autoRunBridgeInstalled = false
@@ -167,28 +167,28 @@ internal fun WebViewDriver.applyAutoRunBridge(wv: WebView) {
     }.getOrDefault(false)
 }
 
-internal fun WebViewDriver.applyDiagnosticSettings(
+internal fun WebViewDriver.applyPageConvenienceSettings(
     settings: BrowserSettings,
     force: Boolean = false,
 ) {
-    val effective = DiagnosticPagePolicy.effective(settings)
-    diagnosticOverflowLayoutFix = effective.overflowLayoutFix
-    diagnosticOverflowWatchers = effective.overflowWatchers
-    diagnosticAutoRunScripts = effective.autoRunScripts
-    diagnosticPasswordScriptBridge = effective.passwordScriptBridge
-    diagnosticMediaPlaybackTracking = effective.mediaPlaybackTracking
-    diagnosticMediaAutoplayControl = effective.mediaAutoplayControl
-    diagnosticDownloadBridge = effective.downloadBridge
-    diagnosticCosmeticScriptBridge = effective.cosmeticScriptBridge
-    diagnosticPrivacyScript = effective.privacyScript
-    diagnosticAutoRunReportBridge = effective.autoRunReportBridge
+    val effective = PageConveniencePolicy.effective(settings)
+    convenienceOverflowLayoutFix = effective.overflowLayoutFix
+    convenienceOverflowWatchers = effective.overflowWatchers
+    convenienceAutoRunScripts = effective.autoRunScripts
+    conveniencePasswordScriptBridge = effective.passwordScriptBridge
+    convenienceMediaPlaybackTracking = effective.mediaPlaybackTracking
+    convenienceMediaAutoplayControl = effective.mediaAutoplayControl
+    convenienceDownloadBridge = effective.downloadBridge
+    convenienceCosmeticScriptBridge = effective.cosmeticScriptBridge
+    conveniencePrivacyScript = effective.privacyScript
+    convenienceAutoRunReportBridge = effective.autoRunReportBridge
     forceEnableZoom = effective.forceEnableZoom
     youtubeAdBlock = effective.youtubeAdBlock
     adBlockEnabled = effective.adBlock
     hideNotices = effective.hideNotices
     val wv = webView ?: return
-    if (!force && diagnosticApplied == (wv to effective)) return
-    diagnosticApplied = wv to effective
+    if (!force && pageConvenienceApplied == (wv to effective)) return
+    pageConvenienceApplied = wv to effective
     val apply = {
         applyPageDownloadBridge(wv)
         applyPasswordCapture(wv)

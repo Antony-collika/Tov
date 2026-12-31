@@ -15,7 +15,7 @@ internal fun BrowserSession.earlyAutoRunRegistrations(
     mode: TabMode,
 ): List<AutoRunScripts.EarlyRegistration> {
     if (mode == TabMode.INCOGNITO) return emptyList()
-    if (!DiagnosticPagePolicy.effective(browserSettings()).autoRunScripts) {
+    if (!PageConveniencePolicy.effective(browserSettings()).autoRunScripts) {
         return emptyList()
     }
     val scripts = scriptStore?.list().orEmpty()
@@ -173,7 +173,7 @@ internal fun BrowserSession.fireAutoRunScripts(
     timing: AutoRunTiming?,
     trigger: String,
 ) {
-    if (!DiagnosticPagePolicy.effective(browserSettings()).autoRunScripts) return
+    if (!PageConveniencePolicy.effective(browserSettings()).autoRunScripts) return
     if (tab.mode == TabMode.INCOGNITO) return
     val decisions = AutoRunScripts.decisions(
         scripts = scriptStore?.list().orEmpty(),

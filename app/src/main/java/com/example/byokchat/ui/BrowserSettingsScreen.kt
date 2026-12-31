@@ -22,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.byokchat.AppContainer
 import com.example.byokchat.browser.sitePermissionProfiles
 import com.example.byokchat.browser.BrowserSettings
+import com.example.byokchat.browser.PageConveniencePolicy
 import com.example.byokchat.browser.DownloadOwner
 import com.example.byokchat.browser.downloadFolder
 import com.example.byokchat.browser.SearchEngine
@@ -257,6 +260,22 @@ internal fun BrowserSettingsOverlay(
             }
             val homeDraftState = remember { mutableStateOf(draft.homePage) }
             var homeDraft by homeDraftState
+            val showTroublePopupState = remember { mutableStateOf(false) }
+            var showTroublePopup by showTroublePopupState
+            val troubleMinutesState = remember { mutableStateOf(5) }
+            var troubleMinutes by troubleMinutesState
+            val nowMsState = remember { mutableStateOf(System.currentTimeMillis()) }
+            var nowMs by nowMsState
+            LaunchedEffect(draft.troublePauseUntilMs) {
+                while (draft.troublePauseUntilMs > System.currentTimeMillis() &&
+                    draft.troublePauseUntilMs !=
+                    PageConveniencePolicy.UNTIL_TURNED_BACK_ON
+                ) {
+                    nowMs = System.currentTimeMillis()
+                    kotlinx.coroutines.delay(1000)
+                }
+                nowMs = System.currentTimeMillis()
+            }
 
             Surface(
                 modifier = Modifier.fillMaxSize(),
@@ -316,12 +335,11 @@ internal fun BrowserSettingsOverlay(
                                                         "${draft.textZoom}%"
                                                     BrowserSettingsPage.USER_AGENT ->
                                                         draft.userAgent.label
-                                                    BrowserSettingsPage.DIAGNOSTICS ->
-                                                        if (draft.diagnosticCleanPage) {
-                                                            "Clean page on"
-                                                        } else {
-                                                            "Temporary"
-                                                        }
+                                                    BrowserSettingsPage.TROUBLE ->
+                                                        troublePauseLabel(
+                                                            draft.troublePauseUntilMs,
+                                                            nowMs,
+                                                        )
                                                     BrowserSettingsPage.AGENT_DOWNLOADS ->
                                                         agentSettingsFolder?.relativePath ?: ""
                                                     BrowserSettingsPage.SAVED_SCRIPTS ->
@@ -566,211 +584,28 @@ internal fun BrowserSettingsOverlay(
                                     )
                                 }
                             }
-                            BrowserSettingsPage.DIAGNOSTICS -> {
+                            BrowserSettingsPage.TROUBLE -> {
                                 BrowserSettingsCard {
                                     BrowserToggleRow(
-                                        "Clean page for Cloudflare test",
-                                        "Turn off the page mechanisms below together. Reload the page after changing this. User agent, cookies, desktop site and Strict rules do not change.",
-                                        draft.diagnosticCleanPage,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(diagnosticCleanPage = it),
-                                        )
+                                        "Trouble? Turn this off 👉",
+                                        troublePauseSubtitle(
+                                            draft.troublePauseUntilMs, nowMs,
+                                        ),
+                                        !PageConveniencePolicy.paused(draft, nowMs),
+                                    ) { on ->
+                                        if (on) {
+                                            saveSettings(
+                                                draft.copy(troublePauseUntilMs = 0L),
+                                            )
+                                            scope.launch {
+                                                session.reload(agentDriven = false)
+                                            }
+                                        } else {
+                                            troubleMinutes = 5
+                                            showTroublePopup = true
+                                        }
                                     }
                                 }
-                                SectionTitle("Page mechanisms")
-                                BrowserSettingsCard {
-                                    BrowserToggleRow(
-                                        "Block ads and trackers", null,
-                                        draft.adBlock,
-                                        enabled = !draft.diagnosticCleanPage,
-                                    ) { saveSettings(draft.copy(adBlock = it)) }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Hide cookie notices", null,
-                                        draft.hideNotices,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.adBlock,
-                                    ) { saveSettings(draft.copy(hideNotices = it)) }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Horizontal overflow guard", null,
-                                        draft.diagnosticOverflowGuard,
-                                        enabled = !draft.diagnosticCleanPage,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticOverflowGuard = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Force enable zoom", null,
-                                        draft.forceEnableZoom,
-                                        enabled = !draft.diagnosticCleanPage,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(forceEnableZoom = it),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Auto-run saved scripts", null,
-                                        draft.diagnosticAutoRunScripts,
-                                        enabled = !draft.diagnosticCleanPage,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticAutoRunScripts = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Tov page scripts and bridges",
-                                        "Password, media, download, cosmetic and privacy scripts. Some browser features pause while this is off.",
-                                        draft.diagnosticPageScriptsAndBridges,
-                                        enabled = !draft.diagnosticCleanPage,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticPageScriptsAndBridges = it,
-                                            ),
-                                        )
-                                    }
-                                }
-                                SectionTitle("Overflow guard details")
-                                BrowserSettingsCard {
-                                    BrowserToggleRow(
-                                        "Overflow layout fix",
-                                        "Clamp wide elements, clip root overflow and correct horizontal scroll.",
-                                        draft.diagnosticOverflowLayoutFix,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticOverflowGuard,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticOverflowLayoutFix = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Overflow watchers",
-                                        "Watch page changes, resize and orientation, then check again.",
-                                        draft.diagnosticOverflowWatchers,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticOverflowGuard,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticOverflowWatchers = it,
-                                            ),
-                                        )
-                                    }
-                                }
-                                SectionTitle("Tov script and bridge details")
-                                BrowserSettingsCard {
-                                    BrowserToggleRow(
-                                        "Password script and bridge", null,
-                                        draft.diagnosticPasswordScriptBridge,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticPasswordScriptBridge = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Media playback tracking",
-                                        "Watch whether page media is playing or stopped.",
-                                        draft.diagnosticMediaPlaybackTracking,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticMediaPlaybackTracking = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Media autoplay control",
-                                        "Control muted autoplay in the page.",
-                                        draft.diagnosticMediaAutoplayControl,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticMediaAutoplayControl = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Download bridge", null,
-                                        draft.diagnosticDownloadBridge,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticDownloadBridge = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Cosmetic script and bridge",
-                                        "Hide page elements from ad and notice rules.",
-                                        draft.diagnosticCosmeticScriptBridge,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticCosmeticScriptBridge = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Privacy GPC script", null,
-                                        draft.diagnosticPrivacyScript,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticPrivacyScript = it,
-                                            ),
-                                        )
-                                    }
-                                    SettingsRowDivider()
-                                    BrowserToggleRow(
-                                        "Auto-run report bridge", null,
-                                        draft.diagnosticAutoRunReportBridge,
-                                        enabled = !draft.diagnosticCleanPage &&
-                                            draft.diagnosticPageScriptsAndBridges,
-                                    ) {
-                                        saveSettings(
-                                            draft.copy(
-                                                diagnosticAutoRunReportBridge = it,
-                                            ),
-                                        )
-                                    }
-                                }
-                                BrowserSettingsFootnote(
-                                    "Temporary test switches. Reload the page after " +
-                                        "changing one, then turn mechanisms back on " +
-                                        "one at a time to find the one that breaks it.",
-                                )
                             }
                             BrowserSettingsPage.AGENT_PERMISSIONS -> {
                                 BrowserAgentPermissionsSettingsPage(
@@ -903,6 +738,54 @@ internal fun BrowserSettingsOverlay(
                                 }
                             }
                         }
+                        if (showTroublePopup) {
+                            AlertDialog(
+                                onDismissRequest = { showTroublePopup = false },
+                                title = { Text("Turn off for how long?") },
+                                text = {
+                                    Column {
+                                        Text(
+                                            "Some conveniences will pause for a while. " +
+                                                "This page will reload.",
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                        listOf(3, 5, 10, 15, 60, 0).forEach { minutes ->
+                                            BrowserChoiceRow(
+                                                when (minutes) {
+                                                    60 -> "1 hour"
+                                                    0 -> "Until I turn it back on"
+                                                    else -> "$minutes minutes"
+                                                },
+                                                selected = troubleMinutes == minutes,
+                                            ) { troubleMinutes = minutes }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        val until = if (troubleMinutes == 0) {
+                                            PageConveniencePolicy
+                                                .UNTIL_TURNED_BACK_ON
+                                        } else {
+                                            System.currentTimeMillis() +
+                                                troubleMinutes * 60_000L
+                                        }
+                                        showTroublePopup = false
+                                        saveSettings(
+                                            draft.copy(troublePauseUntilMs = until),
+                                        )
+                                        scope.launch {
+                                            session.reload(agentDriven = false)
+                                        }
+                                    }) { Text("Turn off") }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = { showTroublePopup = false },
+                                    ) { Text("Cancel") }
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(16.dp))
                     }
                     if (settingsPage ==
@@ -934,3 +817,20 @@ internal fun BrowserSettingsOverlay(
             }
         }
 }
+
+internal fun troublePauseLabel(untilMs: Long, nowMs: Long): String = when {
+    untilMs <= nowMs -> "On"
+    untilMs == PageConveniencePolicy.UNTIL_TURNED_BACK_ON ->
+        "Off until you turn it back on"
+    else -> {
+        val seconds = ((untilMs - nowMs + 999) / 1000).coerceAtLeast(0)
+        "Off · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')} left"
+    }
+}
+
+internal fun troublePauseSubtitle(untilMs: Long, nowMs: Long): String =
+    if (untilMs <= nowMs) {
+        "For pages that won’t load or respond."
+    } else {
+troublePauseLabel(untilMs, nowMs)
+    }
