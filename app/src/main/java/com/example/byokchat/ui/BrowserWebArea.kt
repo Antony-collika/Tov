@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -88,7 +89,7 @@ internal fun ColumnScope.BrowserWebArea(
     currentTitle: String?,
     activeMode: TabMode,
     agentUsingWebOnViewedTab: Boolean,
-    pasteUserDriving: Boolean,
+    webImeExcessPadding: Dp,
     agentWaitingPasswordBox: com.example.byokchat.browser.PasswordBox?,
     webViewState: MutableState<WebView?>,
     webViewHealTickState: MutableState<Int>,
@@ -124,12 +125,10 @@ internal fun ColumnScope.BrowserWebArea(
     browserSettingsState: MutableState<BrowserSettings>,
     editingAddressState: MutableState<Boolean>,
     addressDraftState: MutableState<TextFieldValue>,
-    focusedFieldState: MutableState<Boolean>,
     handbackStateState: MutableState<HandbackState?>,
     selectedState: MutableState<List<PickedElement>>,
     briefTargetState: MutableState<BriefTarget?>,
     briefInputState: MutableState<String>,
-    clipboardTextState: MutableState<String?>,
     showDownloadsSheetState: MutableState<Boolean>,
     showBrowserSettingsState: MutableState<Boolean>,
     showFindBarState: MutableState<Boolean>,
@@ -155,6 +154,7 @@ internal fun ColumnScope.BrowserWebArea(
     var shortcutMenuFor by shortcutMenuForState
     Box(
     Modifier.weight(1f).fillMaxWidth()
+        .padding(bottom = webImeExcessPadding)
         .onSizeChanged { webAreaSize = it }
         .pointerInput(pullEnabled, webView, activeTab?.loading) {
             if (!pullEnabled) {
@@ -610,12 +610,10 @@ internal fun ColumnScope.BrowserWebArea(
         currentUrl = currentUrl,
         currentTitle = currentTitle,
         activeMode = activeMode,
-        pasteUserDriving = pasteUserDriving,
         agentWaitingPasswordBox = agentWaitingPasswordBox,
         browserSettingsState = browserSettingsState,
         editingAddressState = editingAddressState,
         addressDraftState = addressDraftState,
-        focusedFieldState = focusedFieldState,
         handbackStateState = handbackStateState,
         selectingState = selectingState,
         selectedState = selectedState,
@@ -625,7 +623,6 @@ internal fun ColumnScope.BrowserWebArea(
         pullDyPxState = pullDyPxState,
         briefTargetState = briefTargetState,
         briefInputState = briefInputState,
-        clipboardTextState = clipboardTextState,
         showDownloadsSheetState = showDownloadsSheetState,
         showBrowserSettingsState = showBrowserSettingsState,
         showFindBarState = showFindBarState,

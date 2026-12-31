@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -318,9 +320,6 @@ fun BrowserScreen(
             viewedTabId = activeTab?.id,
             agentTabId = agentTabId,
         )
-    val pasteUserDriving = ownership == BrowserOwnership.UserDriving ||
-        ownership == BrowserOwnership.Paused ||
-        ownership == BrowserOwnership.Stopped
     val agentWaitingPasswordBox = passwordBoxes.values
         .firstOrNull { it.agentWaiting }
     val anyApprovalWaiting = pendingScript != null || pendingSite != null ||
@@ -461,8 +460,6 @@ fun BrowserScreen(
     var showAddressMenu by showAddressMenuState
     val addressMenuClipboardState = remember { mutableStateOf<String?>(null) }
     var addressMenuClipboard by addressMenuClipboardState
-    val focusedFieldState = remember { mutableStateOf(false) }
-    var focusedField by focusedFieldState
     val showTabsSheetState = remember { mutableStateOf(false) }
     var showTabsSheet by showTabsSheetState
     val showStopConfirmState = remember { mutableStateOf(false) }
@@ -567,8 +564,6 @@ fun BrowserScreen(
     var briefTarget by briefTargetState
     val briefInputState = rememberSaveable { mutableStateOf("") }
     var briefInput by briefInputState
-    val clipboardTextState = remember { mutableStateOf<String?>(null) }
-    var clipboardText by clipboardTextState
     val showHistorySheetState = remember { mutableStateOf(false) }
     var showHistorySheet by showHistorySheetState
     val showBookmarksSheetState = remember { mutableStateOf(false) }
@@ -902,28 +897,6 @@ fun BrowserScreen(
         briefInput = ""
     }
 
-    LaunchedEffect(ownership) {
-        while (pasteUserDriving) {
-            clipboardText = runCatching { clipboard.getText()?.text }.getOrNull()?.takeIf { it.isNotBlank() }
-            delay(2000)
-        }
-        if (!pasteUserDriving) clipboardText = null
-    }
-
-    LaunchedEffect(ownership, clipboardText, activeTabId) {
-        if (!pasteUserDriving || clipboardText == null) {
-            focusedField = false
-            return@LaunchedEffect
-        }
-        while (true) {
-            focusedField = parseFocusedField(
-                runCatching { session.evaluateForUi(FOCUS_READ_JS) }
-                    .getOrDefault("null"),
-            )
-            delay(400)
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
@@ -971,8 +944,19 @@ fun BrowserScreen(
             )
         },
     ) { padding ->
+        val density = LocalDensity.current
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val navigationBottomPx = WindowInsets.navigationBars.getBottom(density)
+        val bottomBarHeightPx = if (rotationImmersive) {
+            0
+        } else {
+            with(density) { 52.dp.roundToPx() } + navigationBottomPx
+        }
+        val webImeExcessPadding = with(density) {
+            (imeBottomPx - bottomBarHeightPx).coerceAtLeast(0).toDp()
+        }
         Column(
-            Modifier.fillMaxSize().padding(padding).imePadding(),
+            Modifier.fillMaxSize().padding(padding),
         ) {
             val pullEnabled = !agentUsingWebOnViewedTab &&
                 !selecting && !capturing && !editingAddress &&
@@ -998,7 +982,7 @@ fun BrowserScreen(
                 currentTitle = currentTitle,
                 activeMode = activeMode,
                 agentUsingWebOnViewedTab = agentUsingWebOnViewedTab,
-                pasteUserDriving = pasteUserDriving,
+                webImeExcessPadding = webImeExcessPadding,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
                 webViewHealTickState = webViewHealTickState,
@@ -1034,12 +1018,10 @@ fun BrowserScreen(
                 browserSettingsState = browserSettingsState,
                 editingAddressState = editingAddressState,
                 addressDraftState = addressDraftState,
-                focusedFieldState = focusedFieldState,
                 handbackStateState = handbackStateState,
                 selectedState = selectedState,
                 briefTargetState = briefTargetState,
                 briefInputState = briefInputState,
-                clipboardTextState = clipboardTextState,
                 showDownloadsSheetState = showDownloadsSheetState,
                 showBrowserSettingsState = showBrowserSettingsState,
                 showFindBarState = showFindBarState,

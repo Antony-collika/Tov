@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -135,12 +134,10 @@ internal fun BoxScope.BrowserWebOverlays(
     currentUrl: String,
     currentTitle: String?,
     activeMode: TabMode,
-    pasteUserDriving: Boolean,
     agentWaitingPasswordBox: com.example.byokchat.browser.PasswordBox?,
     browserSettingsState: MutableState<BrowserSettings>,
     editingAddressState: MutableState<Boolean>,
     addressDraftState: MutableState<TextFieldValue>,
-    focusedFieldState: MutableState<Boolean>,
     handbackStateState: MutableState<HandbackState?>,
     selectingState: MutableState<Boolean>,
     selectedState: MutableState<List<PickedElement>>,
@@ -150,7 +147,6 @@ internal fun BoxScope.BrowserWebOverlays(
     pullDyPxState: MutableFloatState,
     briefTargetState: MutableState<BriefTarget?>,
     briefInputState: MutableState<String>,
-    clipboardTextState: MutableState<String?>,
     showDownloadsSheetState: MutableState<Boolean>,
     showBrowserSettingsState: MutableState<Boolean>,
     showFindBarState: MutableState<Boolean>,
@@ -178,7 +174,6 @@ internal fun BoxScope.BrowserWebOverlays(
     var browserSettings by browserSettingsState
     var editingAddress by editingAddressState
     var addressDraft by addressDraftState
-    var focusedField by focusedFieldState
     var handbackState by handbackStateState
     var selecting by selectingState
     var selected by selectedState
@@ -188,7 +183,6 @@ internal fun BoxScope.BrowserWebOverlays(
     var pullDyPx by pullDyPxState
     var briefTarget by briefTargetState
     var briefInput by briefInputState
-    var clipboardText by clipboardTextState
     var showDownloadsSheet by showDownloadsSheetState
     var showBrowserSettings by showBrowserSettingsState
     var showFindBar by showFindBarState
@@ -504,31 +498,6 @@ internal fun BoxScope.BrowserWebOverlays(
             }
         }
     }
-    val pasteClip = clipboardText
-    if (!overlaysHiddenForScreenshot &&
-        BrowserUiText.pasteButtonVisible(
-            pasteUserDriving,
-            pasteClip != null,
-            focusedField,
-        ) && pasteClip != null && !selecting && !capturing
-    ) {
-        Button(
-            onClick = {
-                focusedField = false
-                scope.launch {
-                    session.evaluateForUi(pasteInsertJs(pasteClip))
-                }
-            },
-            modifier = Modifier.align(Alignment.BottomEnd)
-                .padding(
-                    end = 16.dp,
-                    bottom = if (notice != null) 84.dp else 16.dp,
-                ),
-            contentPadding = PaddingValues(
-                horizontal = 20.dp, vertical = 10.dp,
-            ),
-        ) { Text("Paste", fontSize = 14.sp, maxLines = 1) }
-    }
     if (!overlaysHiddenForScreenshot) {
         notice?.let { currentNotice ->
             Surface(
@@ -605,7 +574,6 @@ internal fun BoxScope.BrowserWebOverlays(
                             },
                         )
                         .fillMaxWidth()
-                        .imePadding(),
                 )
             }
     }

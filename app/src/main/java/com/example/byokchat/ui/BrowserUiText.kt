@@ -144,11 +144,5 @@ object BrowserUiText {
         }
     }
 
-    fun pasteButtonVisible(
-        userDriving: Boolean,
-        clipboardHasText: Boolean,
-        fieldFocused: Boolean,
-    ): Boolean = userDriving && clipboardHasText && fieldFocused
-
     private const val MIN_CAPTURE_DRAG_PX = 8f
 }

@@ -245,13 +245,6 @@ class BrowserUiTextTest {
         }
     }
 
-    fun pasteButtonNeedsDrivingClipboardAndFocus() {
-        assertEquals(true, BrowserUiText.pasteButtonVisible(true, true, true))
-        assertEquals(false, BrowserUiText.pasteButtonVisible(false, true, true))
-        assertEquals(false, BrowserUiText.pasteButtonVisible(true, false, true))
-        assertEquals(false, BrowserUiText.pasteButtonVisible(true, true, false))
-    }
-
     @Test
     fun briefCarriesTabIdentityAndSharingState() {
         val identity = BrowserUiText.briefTabIdentity(

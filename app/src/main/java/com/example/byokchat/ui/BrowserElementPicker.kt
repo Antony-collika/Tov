@@ -30,20 +30,6 @@ internal val SELECT_CLEAR_JS: String by lazy {
     JsAssets.load("js/element-picker-clear.js")
 }
 
-internal val FOCUS_READ_JS: String by lazy {
-    JsAssets.load("js/element-picker-focus-read.js")
-}
-
-internal fun pasteInsertJs(text: String): String =
-    JsAssets.fill(
-        "js/element-picker-paste.js",
-        "text" to (JSONObject.quote(text)).toString(),
-    )
-
-internal fun parseFocusedField(json: String): Boolean = runCatching {
-    JSONObject(json).optBoolean("focused")
-}.getOrDefault(false)
-
 internal fun parseSelected(json: String): List<PickedElement> {
     return runCatching {
         val arr = JSONArray(json)
