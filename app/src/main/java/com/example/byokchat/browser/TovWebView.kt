@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
 
@@ -25,6 +26,47 @@ class TovWebView(context: Context) : WebView(MutableContextWrapper(context)) {
     }
 
     var onSendSelectedText: ((String) -> Unit)? = null
+
+    var overscrolledAtTop: Boolean = false
+        private set
+
+    private var touchActive: Boolean = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchActive = true
+                overscrolledAtTop = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> {
+                touchActive = false
+                overscrolledAtTop = false
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onOverScrolled(
+        scrollX: Int,
+        scrollY: Int,
+        clampedX: Boolean,
+        clampedY: Boolean,
+    ) {
+        if (touchActive && clampedY && scrollY <= 0) {
+            overscrolledAtTop = true
+        } else if (scrollY > 0) {
+            overscrolledAtTop = false
+        }
+        super.onOverScrolled(scrollX, scrollY, clampedX, clampedY)
+    }
+
+    fun probeRootAllowsPull(callback: (Boolean) -> Unit) {
+        evaluateJavascript(OVERSCROLL_ROOT_PROBE_JS) { result ->
+            callback(result != "false")
+        }
+    }
 
     var keepWindowVisible: Boolean = false
         set(value) {
@@ -116,6 +158,9 @@ class TovWebView(context: Context) : WebView(MutableContextWrapper(context)) {
         const val MENU_SEND_TO_AI = 0x7e01
                 val SELECTION_TEXT_JS: String by lazy {
             JsAssets.load("js/selection-text.js")
+        }
+        val OVERSCROLL_ROOT_PROBE_JS: String by lazy {
+            JsAssets.load("js/overscroll-root-probe.js")
         }
     }
 }

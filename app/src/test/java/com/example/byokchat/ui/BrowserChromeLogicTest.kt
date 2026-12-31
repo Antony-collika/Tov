@@ -304,41 +304,75 @@ class BrowserChromeLogicTest {
     }
 
     @Test
-    fun pullToReloadLockedOnlyWhileAgentBrowses() {
-        assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.AgentDriving))
-        assertFalse(PullToReloadPolicy.enabled(BrowserOwnership.CheckingChanges))
-        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Paused))
-        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.UserDriving))
-        assertTrue(PullToReloadPolicy.enabled(BrowserOwnership.Stopped))
+    fun pullToReloadNeedsOverscrollAndResistedDistance() {
+        val threshold = 100f
+        fun reload(
+            rawDy: Float = 240f,
+            rawDx: Float = 10f,
+            maxRawDy: Float = 240f,
+            overscrolled: Boolean = true,
+            loading: Boolean = false,
+            enabled: Boolean = true,
+        ) = PullToReloadPolicy.shouldReload(
+            rawDyPx = rawDy, rawDxPx = rawDx,
+            maxRawDyPx = maxRawDy, thresholdPx = threshold,
+            overscrolledAtTop = overscrolled,
+            loading = loading, enabled = enabled,
+        )
+        assertTrue(reload())
+        assertFalse(reload(rawDy = 199f, maxRawDy = 199f))
+        assertFalse(reload(overscrolled = false))
+        assertFalse(reload(rawDx = 200f))
+        assertFalse(reload(loading = true))
+        assertFalse(reload(enabled = false))
     }
 
     @Test
-    fun pullToReloadNeedsTopStartAndArmedDistance() {
+    fun pullToReloadCancelsWhenPulledBack() {
         val threshold = 100f
-        assertTrue(
+        assertFalse(
             PullToReloadPolicy.shouldReload(
-                pullDyPx = 120f, pullDxPx = 10f, thresholdPx = threshold,
-                startedAtTop = true, pageScrolledDuringPull = false,
-                loading = false,
+                rawDyPx = 150f, rawDxPx = 0f,
+                maxRawDyPx = 400f, thresholdPx = threshold,
+                overscrolledAtTop = true,
+                loading = false, enabled = true,
             ),
         )
-        for ((dy, dx, top, scrolled, loading) in listOf(
-            listOf(60f, 0f, 1f, 0f, 0f),
-            listOf(120f, 0f, 0f, 0f, 0f),
-            listOf(120f, 0f, 1f, 1f, 0f),
-            listOf(120f, 100f, 1f, 0f, 0f),
-            listOf(120f, 0f, 1f, 0f, 1f),
-        )) {
-            assertFalse(
-                PullToReloadPolicy.shouldReload(
-                    pullDyPx = dy, pullDxPx = dx,
-                    thresholdPx = threshold,
-                    startedAtTop = top == 1f,
-                    pageScrolledDuringPull = scrolled == 1f,
-                    loading = loading == 1f,
-                ),
-            )
-        }
+        assertFalse(
+            PullToReloadPolicy.shouldReload(
+                rawDyPx = 120f, rawDxPx = 0f,
+                maxRawDyPx = 400f, thresholdPx = threshold,
+                overscrolledAtTop = true,
+                loading = false, enabled = true,
+            ),
+        )
+        assertTrue(
+            PullToReloadPolicy.shouldReload(
+                rawDyPx = 210f, rawDxPx = 0f,
+                maxRawDyPx = 400f, thresholdPx = threshold,
+                overscrolledAtTop = true,
+                loading = false, enabled = true,
+            ),
+        )
+    }
+
+    @Test
+    fun pullToReloadResistanceCapsIndicator() {
+        assertEquals(
+            50f,
+            PullToReloadPolicy.resistedPullPx(100f, 100f),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            PullToReloadPolicy.resistedPullPx(-100f, 100f),
+            0.001f,
+        )
+        assertEquals(
+            150f,
+            PullToReloadPolicy.resistedPullPx(1000f, 100f),
+            0.001f,
+        )
     }
 
     @Test

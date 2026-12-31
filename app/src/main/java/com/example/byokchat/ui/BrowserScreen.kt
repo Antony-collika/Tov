@@ -875,6 +875,7 @@ fun BrowserScreen(
             Modifier.fillMaxSize().padding(padding),
         ) {
             val pullEnabled = !agentUsingWebOnViewedTab &&
+                imeBottomPx == 0 &&
                 !selecting && !capturing && !editingAddress &&
                 fullscreenView == null && !rotationImmersive &&
                 !showTabsSheet &&

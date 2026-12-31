@@ -1,0 +1,1 @@
+(function(){function v(e){return e?getComputedStyle(e).overscrollBehaviorY:'';}var a=v(document.documentElement),b=v(document.body);return a!=='contain'&&a!=='none'&&b!=='contain'&&b!=='none';})()

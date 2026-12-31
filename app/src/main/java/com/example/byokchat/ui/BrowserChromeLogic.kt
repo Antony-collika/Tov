@@ -278,21 +278,23 @@ object AgentStatus {
 
 object PullToReloadPolicy {
 
-    const val THRESHOLD_DP = 72f
+    const val THRESHOLD_DP = 64f
+    const val RESISTANCE = 0.5f
 
-    fun enabled(ownership: BrowserOwnership): Boolean =
-        ownership != BrowserOwnership.AgentDriving &&
-            ownership != BrowserOwnership.CheckingChanges
+    fun resistedPullPx(rawDyPx: Float, thresholdPx: Float): Float =
+        (rawDyPx * RESISTANCE).coerceIn(0f, thresholdPx * 1.5f)
 
     fun shouldReload(
-        pullDyPx: Float,
-        pullDxPx: Float,
+        rawDyPx: Float,
+        rawDxPx: Float,
+        maxRawDyPx: Float,
         thresholdPx: Float,
-        startedAtTop: Boolean,
-        pageScrolledDuringPull: Boolean,
+        overscrolledAtTop: Boolean,
         loading: Boolean,
+        enabled: Boolean,
     ): Boolean =
-        startedAtTop && !pageScrolledDuringPull && !loading &&
-            pullDyPx >= thresholdPx &&
-            abs(pullDxPx) < pullDyPx * 0.6f
+        enabled && overscrolledAtTop && !loading &&
+            resistedPullPx(rawDyPx, thresholdPx) >= thresholdPx &&
+            rawDyPx >= maxRawDyPx * 0.5f &&
+            abs(rawDxPx) < rawDyPx * 0.6f
 }
