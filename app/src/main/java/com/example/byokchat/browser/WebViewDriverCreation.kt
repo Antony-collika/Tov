@@ -166,14 +166,14 @@ internal fun WebViewDriver.getOrCreate(): WebView {
         if (isDoneCounting) emit(DriverEvent.FindResult(activeMatchOrdinal, numberOfMatches))
     }
     wv.webViewClient = object : WebViewClient() {
-        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+        override fun onPageStarted(view: WebView, url: String, startedFavicon: Bitmap?) {
             val startedHost = AddressInput.hostOf(url)
             if (HostFamily.bare(startedHost) != HostFamily.bare(faviconHost)) {
-                this@WebViewDriver.favicon = null
+                favicon = null
                 faviconHost = ""
             }
-            if (favicon != null) {
-                this@WebViewDriver.favicon = favicon
+            if (startedFavicon != null) {
+                favicon = startedFavicon
                 faviconHost = startedHost
             }
             desktopSiteProvider(startedHost)?.let { desired ->
