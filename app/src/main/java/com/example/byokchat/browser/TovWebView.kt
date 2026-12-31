@@ -1,13 +1,28 @@
 package com.example.byokchat.browser
 
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.webkit.WebView
 
-class TovWebView(context: Context) : WebView(context) {
+class TovWebView(context: Context) : WebView(MutableContextWrapper(context)) {
+    fun updateActivityContext(context: Context) {
+        val activity = context.findActivity() ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
+        val wrapper = getContext() as? MutableContextWrapper ?: return
+        if (wrapper.baseContext !== activity) {
+            wrapper.baseContext = activity
+        }
+    }
+
+    fun releaseActivityContext() {
+        val wrapper = getContext() as? MutableContextWrapper ?: return
+        wrapper.baseContext = context.applicationContext
+    }
+
     var onSendSelectedText: ((String) -> Unit)? = null
 
     var keepWindowVisible: Boolean = false

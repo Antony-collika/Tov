@@ -1,12 +1,11 @@
 package com.example.byokchat.ui
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -36,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +53,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.byokchat.browser.BlankBrowserHealPolicy
+import com.example.byokchat.browser.TovWebView
+import com.example.byokchat.browser.WebViewPresentationPolicy
 import com.example.byokchat.browser.ShortcutEntry
 import com.example.byokchat.browser.TabMode
 import com.example.byokchat.browser.TouchLockPolicy
@@ -70,8 +71,9 @@ import com.example.byokchat.browser.BrowserSettings
 import com.example.byokchat.browser.HandbackState
 import com.example.byokchat.browser.MotionRecording
 import com.example.byokchat.browser.PickedElement
-import com.example.byokchat.browser.isViewedWebViewVirtualHosted
-import com.example.byokchat.browser.logBlankBrowserHeal
+import com.example.byokchat.browser.isWebViewLive
+import com.example.byokchat.browser.isWebViewVirtualHosted
+import com.example.byokchat.browser.isWebViewParkedForPlayback
 import com.example.byokchat.browser.parkWebViewForPlayback
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -92,8 +94,8 @@ internal fun ColumnScope.BrowserWebArea(
     webImeExcessPadding: Dp,
     agentWaitingPasswordBox: com.example.byokchat.browser.PasswordBox?,
     webViewState: MutableState<WebView?>,
-    webViewHealTickState: MutableState<Int>,
-    webViewAttachSeqState: MutableState<Int>,
+    browserResumedState: State<Boolean>,
+    browserResumeSeqState: State<Int>,
     webViewReleasingState: MutableState<Boolean>,
     viewedVirtualHostedState: MutableState<Boolean>,
     selectingState: MutableState<Boolean>,
@@ -139,8 +141,8 @@ internal fun ColumnScope.BrowserWebArea(
     val agentTap by agentTapState
     val overlaysHiddenForScreenshot by overlaysHiddenForScreenshotState
     var webView by webViewState
-    var webViewHealTick by webViewHealTickState
-    var webViewAttachSeq by webViewAttachSeqState
+    val browserResumed by browserResumedState
+    val browserResumeSeq by browserResumeSeqState
     var webViewReleasing by webViewReleasingState
     var viewedVirtualHosted by viewedVirtualHostedState
     var selecting by selectingState
@@ -239,65 +241,147 @@ internal fun ColumnScope.BrowserWebArea(
     ) {
     val wv = webView
     if (wv != null) {
+        var webViewHost by remember(wv) {
+            mutableStateOf<FrameLayout?>(null)
+        }
+        var hostRecovered by remember(wv) {
+            mutableStateOf(false)
+        }
+        fun presentViewedWebView() {
+            if (!WebViewPresentationPolicy.shouldPresent(
+                    browserResumed = browserResumedState.value,
+                    isViewedWebView = webView === wv,
+                    isLiveWebView = session.isWebViewLive(wv),
+                    releasing = webViewReleasing,
+                    virtualHosted = session.isWebViewVirtualHosted(wv),
+                    parkedForPlayback =
+                        session.isWebViewParkedForPlayback(wv),
+                    parentIsHost = wv.parent === webViewHost,
+                )
+            ) return
+            (wv as? TovWebView)?.updateActivityContext(
+                webViewHost?.context ?: context,
+            )
+            if (wv.alpha != 1f) wv.alpha = 1f
+            if (wv.visibility != View.VISIBLE) {
+                wv.visibility = View.VISIBLE
+            }
+            wv.scaleX = 1f
+            wv.scaleY = 1f
+            restoreWebViewFullFrame(wv)
+            wv.onResume()
+            wv.requestLayout()
+            wv.post { wv.invalidate() }
+        }
+        fun attachViewedWebViewToHost(host: FrameLayout) {
+            if (!WebViewPresentationPolicy.shouldAttachToHost(
+                    browserResumed = browserResumedState.value,
+                    isViewedWebView = webView === wv,
+                    isLiveWebView = session.isWebViewLive(wv),
+                    virtualHosted = session.isWebViewVirtualHosted(wv),
+                    parkedForPlayback =
+                        session.isWebViewParkedForPlayback(wv),
+                    parentIsHost = wv.parent === host,
+                )
+            ) return
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            host.addView(
+                wv,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
         DisposableEffect(wv) {
             val listener = object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
-                    if (v.alpha != 1f) v.alpha = 1f
-                    (v as? WebView)?.onResume()
-                    v.requestLayout()
-                    v.post { v.invalidate() }
-                    webViewAttachSeq++
+                    presentViewedWebView()
                 }
 
                 override fun onViewDetachedFromWindow(v: View) {
-                    if (!webViewReleasing) {
-                        Handler(Looper.getMainLooper())
-                            .postDelayed({
-                                if (v.parent == null &&
-                                    !webViewReleasing
-                                ) {
-                                    session.logBlankBrowserHeal(
-                                        "detached_reattach",
-                                        "attach_seq=$webViewAttachSeq",
-                                    )
-                                    webViewHealTick++
-                                }
-                            }, BlankBrowserHealPolicy.DETACH_CHECK_MS)
+                    val host = webViewHost ?: return
+                    host.post {
+                        if (WebViewPresentationPolicy.shouldRecoverHost(
+                                browserResumed = browserResumedState.value,
+                                isViewedWebView = webView === wv,
+                                isLiveWebView = session.isWebViewLive(wv),
+                                releasing = webViewReleasing,
+                                virtualHosted =
+                                    session.isWebViewVirtualHosted(wv),
+                                parkedForPlayback =
+                                    session.isWebViewParkedForPlayback(wv),
+                                hostAttached = host.isAttachedToWindow,
+                                parentMissing = wv.parent == null,
+                                alreadyRecovered = hostRecovered,
+                            )
+                        ) {
+                            hostRecovered = true
+                            host.addView(
+                                wv,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                ),
+                            )
+                            presentViewedWebView()
+                        }
                     }
                 }
             }
             wv.addOnAttachStateChangeListener(listener)
             onDispose { wv.removeOnAttachStateChangeListener(listener) }
         }
-        LaunchedEffect(agentUsingWebOnViewedTab, wv) {
-            wv.onResume()
-            wv.post { wv.invalidate() }
+        LaunchedEffect(browserResumed, browserResumeSeq, activeTabId, wv) {
+            if (browserResumed) {
+                hostRecovered = false
+                webViewHost?.let { attachViewedWebViewToHost(it) }
+                presentViewedWebView()
+            }
         }
-        key(wv, webViewHealTick) {
+        key(wv) {
             AndroidView(
-                factory = {
-                    webViewReleasing = false
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.alpha = 1f
-                    wv.visibility = View.VISIBLE
-                    if (!session.isViewedWebViewVirtualHosted()) {
-                        wv.scaleX = 1f
-                        wv.scaleY = 1f
+                factory = { factoryContext ->
+                    FrameLayout(factoryContext).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        webViewHost = this
+                        webViewReleasing = false
+                        attachViewedWebViewToHost(this)
+                        presentViewedWebView()
+                    }
+                },
+                onRelease = { host ->
+                    val currentHost = webViewHost === host
+                    if (webView === wv && currentHost) {
+                        webViewReleasing = true
+                        webViewHost = null
+                    }
+                    if (currentHost || webView !== wv) {
+                        session.parkWebViewForPlayback(wv)
+                        if (!session.isWebViewParkedForPlayback(wv) &&
+                            !session.isWebViewVirtualHosted(wv)
+                        ) {
+                            (wv as? TovWebView)?.releaseActivityContext()
+                        }
+                    }
+                },
+                update = { host ->
+                    webViewHost = host
+                    (wv as? TovWebView)?.updateActivityContext(context)
+                    attachViewedWebViewToHost(host)
+                    if (wv.parent === host &&
+                        session.isWebViewLive(wv) &&
+                        !session.isWebViewVirtualHosted(wv) &&
+                        !session.isWebViewParkedForPlayback(wv)
+                    ) {
+                        if (wv.alpha != 1f) wv.alpha = 1f
+                        if (wv.visibility != View.VISIBLE) {
+                            wv.visibility = View.VISIBLE
+                        }
                         restoreWebViewFullFrame(wv)
-                    }
-                    wv
-                },
-                onRelease = { view ->
-                    webViewReleasing = true
-                    session.parkWebViewForPlayback(view)
-                },
-                update = { view ->
-                    if (view.alpha != 1f) view.alpha = 1f
-                    if (view.visibility != View.VISIBLE) {
-                        view.visibility = View.VISIBLE
-                    }
-                    if (!session.isViewedWebViewVirtualHosted()) {
-                        restoreWebViewFullFrame(view)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

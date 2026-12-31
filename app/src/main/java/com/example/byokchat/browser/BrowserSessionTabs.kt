@@ -585,6 +585,20 @@ fun BrowserSession.reclaimViewedWebView() {
     runCatching { (drivers[tab.id] as? WebViewDriver)?.prepareReclaimFromPark() }
 }
 
+fun BrowserSession.isWebViewLive(view: android.webkit.WebView): Boolean =
+    drivers.values.filterIsInstance<WebViewDriver>()
+        .any { it.webViewOrNull() === view }
+
+fun BrowserSession.isWebViewVirtualHosted(view: android.webkit.WebView): Boolean =
+    drivers.values.filterIsInstance<WebViewDriver>()
+        .firstOrNull { it.webViewOrNull() === view }
+        ?.virtualHostedNow == true
+
+fun BrowserSession.isWebViewParkedForPlayback(view: android.webkit.WebView): Boolean =
+    drivers.values.filterIsInstance<WebViewDriver>()
+        .firstOrNull { it.webViewOrNull() === view }
+        ?.parkedForPlayback == true
+
 fun BrowserSession.parkWebViewForPlayback(view: android.webkit.WebView) {
     val driver = drivers.values.filterIsInstance<WebViewDriver>()
         .firstOrNull { it.webViewOrNull() === view } ?: return

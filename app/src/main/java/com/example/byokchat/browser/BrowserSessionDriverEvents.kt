@@ -11,13 +11,6 @@ fun BrowserSession.agentLogBytes(): Long = auditLog.totalBytes()
 
 fun BrowserSession.clearAgentLog() = auditLog.clearAll()
 
-fun BrowserSession.logBlankBrowserHeal(action: String, trigger: String) {
-    auditLog.log(
-        sessionId, "blank_browser_heal",
-        mapOf("action" to action, "trigger" to trigger),
-    )
-}
-
 fun BrowserSession.pageLogText(): String {
     flushConsoleBatch()
     return pageLog.text()

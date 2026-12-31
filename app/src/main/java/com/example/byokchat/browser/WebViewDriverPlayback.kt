@@ -29,7 +29,9 @@ internal fun WebViewDriver.setBackgroundPlaybackKeepVisibleImpl(keep: Boolean) {
 internal fun WebViewDriver.activityDecorView(wv: WebView): ViewGroup? {
     var ctx: Context? = wv.context
     while (ctx is ContextWrapper && ctx !is Activity) ctx = ctx.baseContext
-    val activity = (ctx as? Activity)
+    val contextActivity = ctx as? Activity
+    val activity = contextActivity
+        ?.takeUnless { it.isFinishing || it.isDestroyed }
         ?: (WebViewActivityContext.current() as? Activity)
         ?: return null
     if (activity.isFinishing || activity.isDestroyed) return null

@@ -64,7 +64,6 @@ import com.example.byokchat.ai.ImageStore
 import com.example.byokchat.browser.AddressInput
 import com.example.byokchat.browser.liveTaskForTab
 import com.example.byokchat.browser.BrowserNarrationGate
-import com.example.byokchat.browser.BlankBrowserHealPolicy
 import com.example.byokchat.browser.BrowserOwnership
 import com.example.byokchat.browser.BrowserScreenTransition
 import com.example.byokchat.browser.DeviceOrientation
@@ -83,9 +82,6 @@ import com.example.byokchat.browser.SystemBackAction
 import com.example.byokchat.container
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 import java.io.ByteArrayOutputStream
 import java.io.File
 import androidx.compose.runtime.State
@@ -98,7 +94,6 @@ import com.example.byokchat.browser.consumeSelectedTextForAi
 import com.example.byokchat.browser.exitFullscreen
 import com.example.byokchat.browser.exitRotationImmersive
 import com.example.byokchat.browser.isViewedWebViewVirtualHosted
-import com.example.byokchat.browser.logBlankBrowserHeal
 import com.example.byokchat.browser.onBrowserOrientationChanged
 import com.example.byokchat.browser.onBrowserScreenLeft
 import com.example.byokchat.browser.activeWebView
@@ -337,10 +332,6 @@ fun BrowserScreen(
     }
     val webViewState = remember { mutableStateOf<WebView?>(null) }
     var webView by webViewState
-    val webViewHealTickState = remember { mutableStateOf(0) }
-    var webViewHealTick by webViewHealTickState
-    val webViewAttachSeqState = remember { mutableStateOf(0) }
-    var webViewAttachSeq by webViewAttachSeqState
     val webViewReleasingState = remember { mutableStateOf(false) }
     var webViewReleasing by webViewReleasingState
     val webViewGenerationState = session.webViewGeneration.collectAsState()
@@ -482,82 +473,6 @@ fun BrowserScreen(
     var dragEnd by dragEndState
     val webAreaSizeState = remember { mutableStateOf(IntSize.Zero) }
     var webAreaSize by webAreaSizeState
-    val paintHealIncidentState = remember { mutableStateOf("") }
-    var paintHealIncident by paintHealIncidentState
-    val paintHealReattachedState = remember { mutableStateOf(false) }
-    var paintHealReattached by paintHealReattachedState
-    LaunchedEffect(
-        webView, browserResumed, browserResumeSeq,
-        webViewAttachSeq, webAreaSize, viewedVirtualHosted,
-    ) {
-        val wv = webView ?: return@LaunchedEffect
-        if (!browserResumed) return@LaunchedEffect
-        delay(BlankBrowserHealPolicy.SIZE_SETTLE_MS)
-        val incident = "$activeTabId|$browserResumeSeq|" +
-            "${webAreaSize.width}x${webAreaSize.height}"
-        if (incident != paintHealIncident) {
-            paintHealIncident = incident
-            paintHealReattached = false
-        }
-        suspend fun confirmPaint(): Boolean {
-            if (!BlankBrowserHealPolicy.shouldCheck(
-                    browserResumed = browserResumed,
-                    attached = wv.isAttachedToWindow,
-                    shown = wv.isShown &&
-                        wv.windowVisibility == View.VISIBLE,
-                    widthPx = wv.width,
-                    heightPx = wv.height,
-                    virtualHosted = session.isViewedWebViewVirtualHosted(),
-                )
-            ) return true
-            if (wv.alpha != 1f) wv.alpha = 1f
-            if (wv.visibility != View.VISIBLE) {
-                wv.visibility = View.VISIBLE
-            }
-            wv.onResume()
-            wv.requestLayout()
-            wv.invalidate()
-            return withTimeoutOrNull(
-                BlankBrowserHealPolicy.CONFIRM_TIMEOUT_MS,
-            ) {
-                suspendCancellableCoroutine<Boolean> { cont ->
-                    wv.postVisualStateCallback(
-                        System.nanoTime(),
-                        object : WebView.VisualStateCallback() {
-                            override fun onComplete(requestId: Long) {
-                                if (cont.isActive) cont.resume(true)
-                            }
-                        },
-                    )
-                }
-            } ?: false
-        }
-        var repaintTried = false
-        while (true) {
-            val confirmed = confirmPaint()
-            when (BlankBrowserHealPolicy.nextStep(
-                confirmed = confirmed,
-                repaintTried = repaintTried,
-                reattachTried = paintHealReattached,
-            )) {
-                BlankBrowserHealPolicy.Step.CONFIRMED -> return@LaunchedEffect
-                BlankBrowserHealPolicy.Step.REPAINT -> {
-                    repaintTried = true
-                    session.logBlankBrowserHeal("repaint", incident)
-                }
-                BlankBrowserHealPolicy.Step.REATTACH -> {
-                    paintHealReattached = true
-                    session.logBlankBrowserHeal("reattach", incident)
-                    webViewHealTick++
-                    return@LaunchedEffect
-                }
-                BlankBrowserHealPolicy.Step.GIVE_UP -> {
-                    session.logBlankBrowserHeal("unresolved", incident)
-                    return@LaunchedEffect
-                }
-            }
-        }
-    }
     val pullDyPxState = remember { mutableFloatStateOf(0f) }
     var pullDyPx by pullDyPxState
     val briefTargetState = remember { mutableStateOf<BriefTarget?>(null) }
@@ -986,8 +901,8 @@ fun BrowserScreen(
                 webImeExcessPadding = webImeExcessPadding,
                 agentWaitingPasswordBox = agentWaitingPasswordBox,
                 webViewState = webViewState,
-                webViewHealTickState = webViewHealTickState,
-                webViewAttachSeqState = webViewAttachSeqState,
+                browserResumedState = browserResumedState,
+                browserResumeSeqState = browserResumeSeqState,
                 webViewReleasingState = webViewReleasingState,
                 viewedVirtualHostedState = viewedVirtualHostedState,
                 selectingState = selectingState,
