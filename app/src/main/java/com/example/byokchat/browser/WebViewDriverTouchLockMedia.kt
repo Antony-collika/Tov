@@ -1,5 +1,6 @@
 package com.example.byokchat.browser
 
+import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.WebView
 
@@ -8,63 +9,38 @@ internal fun WebView.restoreUserKeyboardFocusability() {
     isFocusableInTouchMode = true
 }
 
-internal fun WebViewDriver.setAgentWebSessionTouchLockedImpl(locked: Boolean) {
-    val wasLocked = agentWebSessionTouchLocked
-    agentWebSessionTouchLocked = locked
-    if (locked == wasLocked) return
-    mainHandler.post {
-        val wv = webView ?: return@post
-        if (locked) {
-            clearAndroidFocusForAgentWebSession(wv)
-        } else if (
-            !agentWebSessionTouchLocked && wv.isShown &&
-            !parkedForPlayback && !virtualHostedNow
-        ) {
-            wv.restoreUserKeyboardFocusability()
-        }
-    }
-}
-
-internal fun WebViewDriver.hideKeyboardForAgentWebSession() {
-    if (!agentWebSessionTouchLocked) return
-    mainHandler.post {
-        if (!agentWebSessionTouchLocked) return@post
-        val wv = webView ?: return@post
-        clearAndroidFocusForAgentWebSession(wv)
-    }
-}
-
-internal fun WebViewDriver.clearAndroidFocusForAgentWebSession(wv: WebView) {
+internal fun WebViewDriver.applyKeyboardFocusability(wv: WebView) {
+    if (virtualHostedNow) return
     if (
-        AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+        AgentWebSessionPolicy.shouldAllowKeyboardFocus(
             touchLocked = agentWebSessionTouchLocked,
-            hasAndroidFocus = wv.hasFocus(),
+            parkedForPlayback = parkedForPlayback,
         )
     ) {
-        wv.clearFocus()
+        if (!wv.isFocusable || !wv.isFocusableInTouchMode) {
+            wv.restoreUserKeyboardFocusability()
+        }
+    } else {
+        if (wv.isFocusable) wv.isFocusable = false
+        if (wv.isFocusableInTouchMode) wv.isFocusableInTouchMode = false
+        if (wv.hasFocus()) wv.clearFocus()
+    }
+}
+
+internal fun WebViewDriver.setAgentWebSessionTouchLockedImpl(locked: Boolean) {
+    agentWebSessionTouchLocked = locked
+    val wv = webView ?: return
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+        applyKeyboardFocusability(wv)
+    } else {
+        mainHandler.post { webView?.let { applyKeyboardFocusability(it) } }
     }
 }
 
 internal fun WebViewDriver.onUserWebTouch(event: MotionEvent) {
     val wv = webView ?: return
-    val actionDownOrUp =
-        event.actionMasked == MotionEvent.ACTION_DOWN ||
-            event.actionMasked == MotionEvent.ACTION_UP
-    if (actionDownOrUp && (agentTouchActive || agentWebSessionTouchLocked)) {
-        val capturedAgentTouch = agentTouchActive
-        val capturedTouchLocked = agentWebSessionTouchLocked
-        mainHandler.post {
-            if (
-                AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
-                    agentTouchActive = capturedAgentTouch,
-                    touchLocked = capturedTouchLocked,
-                    actionDownOrUp = true,
-                    hasAndroidFocus = wv.hasFocus(),
-                )
-            ) {
-                wv.clearFocus()
-            }
-        }
+    if (agentTouchActive || agentWebSessionTouchLocked) {
+        if (agentWebSessionTouchLocked) applyKeyboardFocusability(wv)
         return
     }
     if (

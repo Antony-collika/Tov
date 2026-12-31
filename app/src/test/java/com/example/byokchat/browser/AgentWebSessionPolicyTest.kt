@@ -133,47 +133,29 @@ class AgentWebSessionPolicyTest {
     }
 
     @Test
-    fun agentSessionClearsAndroidFocusInsteadOfHidingWindowKeyboard() {
+    fun keyboardFocusAllowedOnlyWhenUnlockedAndNotParked() {
         assertTrue(
-            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
-                touchLocked = true,
-                hasAndroidFocus = true,
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
+                touchLocked = false,
+                parkedForPlayback = false,
             ),
         )
         assertFalse(
-            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
                 touchLocked = true,
-                hasAndroidFocus = false,
+                parkedForPlayback = false,
             ),
         )
         assertFalse(
-            AgentWebSessionPolicy.shouldClearAndroidFocusForAgent(
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
                 touchLocked = false,
-                hasAndroidFocus = true,
-            ),
-        )
-        assertTrue(
-            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
-                agentTouchActive = true,
-                touchLocked = false,
-                actionDownOrUp = true,
-                hasAndroidFocus = true,
-            ),
-        )
-        assertTrue(
-            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
-                agentTouchActive = false,
-                touchLocked = true,
-                actionDownOrUp = true,
-                hasAndroidFocus = true,
+                parkedForPlayback = true,
             ),
         )
         assertFalse(
-            AgentWebSessionPolicy.shouldClearAndroidFocusAfterTouch(
-                agentTouchActive = false,
-                touchLocked = false,
-                actionDownOrUp = true,
-                hasAndroidFocus = true,
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
+                touchLocked = true,
+                parkedForPlayback = true,
             ),
         )
     }

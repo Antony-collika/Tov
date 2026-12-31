@@ -59,7 +59,6 @@ internal fun WebViewDriver.sampleOf(event: MotionEvent, view: WebView): RawTouch
 }
 
 internal suspend fun WebViewDriver.tapRelativePointImpl(x: Int, y: Int) {
-    hideKeyboardForAgentWebSession()
     if (!isValidRelativePoint(x, y)) {
         throw IllegalStateException(
             "Tap point ($x, $y) is outside the 0-1000 scale across the viewport width and height.",
@@ -122,12 +121,10 @@ internal suspend fun WebViewDriver.tapRelativePointImpl(x: Int, y: Int) {
         )
     } finally {
         agentTouchActive = false
-        hideKeyboardForAgentWebSession()
     }
 }
 
 internal suspend fun WebViewDriver.replayMotionImpl(plan: PlannedMotion) {
-    hideKeyboardForAgentWebSession()
     val view = sizedWebViewOrThrow()
     agentTouchActive = true
     try {
@@ -162,7 +159,6 @@ internal suspend fun WebViewDriver.replayMotionImpl(plan: PlannedMotion) {
         }
     } finally {
         agentTouchActive = false
-        hideKeyboardForAgentWebSession()
     }
 }
 

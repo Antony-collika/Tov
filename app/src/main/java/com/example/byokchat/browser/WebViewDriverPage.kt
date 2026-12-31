@@ -23,7 +23,6 @@ internal suspend fun WebViewDriver.getElementTextImpl(selector: String): String 
     )
 
 internal suspend fun WebViewDriver.clickElementImpl(selector: String) {
-    hideKeyboardForAgentWebSession()
     val probe = probeElement(selector)
     when (probe.state) {
         "disabled" -> throw IllegalStateException(
@@ -31,12 +30,10 @@ internal suspend fun WebViewDriver.clickElementImpl(selector: String) {
                 "Something else on the page must be done first.",
         )
         "media-playing" -> {
-            hideKeyboardForAgentWebSession()
             return
         }
         "media-gated" -> {
             tapMediaToPlay(selector)
-            hideKeyboardForAgentWebSession()
             return
         }
         "not-found" -> throw staleRefError()
@@ -67,7 +64,6 @@ internal suspend fun WebViewDriver.clickElementImpl(selector: String) {
     ) {
         try {
             tapRelativePoint(centreX, centreY)
-            hideKeyboardForAgentWebSession()
             return
         } catch (e: CancellationException) {
             throw e
@@ -75,7 +71,6 @@ internal suspend fun WebViewDriver.clickElementImpl(selector: String) {
         }
     }
     codeClick(selector)
-    hideKeyboardForAgentWebSession()
 }
 
 internal fun WebViewDriver.staleRefError() = IllegalStateException(
@@ -134,7 +129,6 @@ internal suspend fun WebViewDriver.scrollCentreToMiddle(selector: String) {
 }
 
 internal suspend fun WebViewDriver.codeClick(selector: String) {
-    hideKeyboardForAgentWebSession()
     val result = unquoteJsResult(evaluateJs(
         JsAssets.fill(
             "js/code-click.js",
@@ -150,7 +144,6 @@ internal suspend fun WebViewDriver.codeClick(selector: String) {
         )
         else -> throw staleRefError()
     }
-    hideKeyboardForAgentWebSession()
 }
 
 internal suspend fun WebViewDriver.tapMediaToPlay(selector: String) {

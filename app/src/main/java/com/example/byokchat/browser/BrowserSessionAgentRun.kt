@@ -1617,6 +1617,7 @@ fun BrowserSession.tickTimerOnce() {
             timerJob?.cancel()
             _takeoverExpired.value = true
             _ownership.value = BrowserOwnership.Paused
+            syncAgentWebSessionTouchLock()
             auditLog.log(sessionId, "takeover_timed_out", emptyMap())
         }
     }
@@ -1647,6 +1648,7 @@ suspend fun BrowserSession.handBack(): HandbackState {
     takeoverActive = false
     agentTab()?.let { setAgentTab(it) }
     _ownership.value = BrowserOwnership.CheckingChanges
+    syncAgentWebSessionTouchLock()
     val snap = scanCurrentTab(null)
     if (takeoverPause != pauseAtStart ||
         _ownership.value != BrowserOwnership.CheckingChanges

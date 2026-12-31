@@ -25,19 +25,10 @@ object AgentWebSessionPolicy {
         !agentTouchActive && !touchLocked && actionDown && shown &&
             !hasAndroidFocus
 
-    fun shouldClearAndroidFocusForAgent(
+    fun shouldAllowKeyboardFocus(
         touchLocked: Boolean,
-        hasAndroidFocus: Boolean,
-    ): Boolean = touchLocked && hasAndroidFocus
-
-    fun shouldClearAndroidFocusAfterTouch(
-        agentTouchActive: Boolean,
-        touchLocked: Boolean,
-        actionDownOrUp: Boolean,
-        hasAndroidFocus: Boolean,
-    ): Boolean =
-        (agentTouchActive || touchLocked) && actionDownOrUp &&
-            hasAndroidFocus
+        parkedForPlayback: Boolean,
+    ): Boolean = !touchLocked && !parkedForPlayback
 
     fun isAgentUsingWebOnViewedTab(
         taskActive: Boolean,

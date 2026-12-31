@@ -9,7 +9,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal suspend fun WebViewDriver.scrollImpl(direction: String, amount: Int): ScrollPosition {
-    hideKeyboardForAgentWebSession()
     val dir = direction.lowercase()
     val vertical = dir == "up" || dir == "down"
     val sign = if (dir == "down" || dir == "right") 1 else -1
@@ -122,7 +121,6 @@ internal suspend fun WebViewDriver.dispatchMotionPath(
     sx: Float, sy: Float, ex: Float, ey: Float,
     profile: MotionSimulation.Profile,
 ) {
-    hideKeyboardForAgentWebSession()
     agentTouchActive = true
     try {
         withContext(Dispatchers.Main) {
@@ -185,12 +183,10 @@ internal suspend fun WebViewDriver.dispatchMotionPath(
         }
     } finally {
         agentTouchActive = false
-        hideKeyboardForAgentWebSession()
     }
 }
 
 internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
-    hideKeyboardForAgentWebSession()
     if (!KeyGate.isEscape(keys)) {
         val focused = runCatching { focusedField() }.getOrNull()
         if (focused?.isLocked == true) {
@@ -207,7 +203,6 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
         }.getOrNull()
         when (result) {
             "submitted", "clicked-send", "sent-by-enter" -> {
-                hideKeyboardForAgentWebSession()
                 return
             }
             "no-focus" -> throw IllegalStateException(
@@ -229,7 +224,6 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             wv.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
         }
-        hideKeyboardForAgentWebSession()
         return
     }
     evaluateJs(
@@ -238,5 +232,4 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
             "keys" to (jsString(keys)).toString(),
         ),
     )
-    hideKeyboardForAgentWebSession()
 }

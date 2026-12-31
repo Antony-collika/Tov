@@ -120,7 +120,7 @@ internal fun WebViewDriver.getOrCreate(): WebView {
 
         override fun onViewDetachedFromWindow(view: View) = Unit
     })
-    wv.restoreUserKeyboardFocusability()
+    applyKeyboardFocusability(wv)
     wv.onSendSelectedText = { text -> onSendSelectedText?.invoke(text) }
     wv.keepWindowVisible = backgroundKeepVisible
     with(wv.settings) {

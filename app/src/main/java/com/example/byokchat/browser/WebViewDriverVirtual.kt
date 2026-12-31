@@ -44,8 +44,6 @@ internal fun WebViewDriver.releaseVirtualScreenImpl() {
             wv.pivotX = virtualOriginalPivotX
             wv.pivotY = virtualOriginalPivotY
             wv.alpha = virtualOriginalAlpha
-            wv.isFocusable = virtualOriginalFocusable
-            if (virtualOriginalFocusable) wv.isFocusableInTouchMode = true
             wv.importantForAccessibility = virtualOriginalAccessibility
             val originalMargins =
                 originalLayoutParams as? ViewGroup.MarginLayoutParams
@@ -84,6 +82,7 @@ internal fun WebViewDriver.releaseVirtualScreenImpl() {
             } else if (parkedForPlayback) {
                 unparkForPlayback()
             }
+            applyKeyboardFocusability(wv)
         }
         virtualOriginalParent = null
         virtualOriginalLayoutParams = null
@@ -92,7 +91,6 @@ internal fun WebViewDriver.releaseVirtualScreenImpl() {
         virtualOriginalPivotX = 0f
         virtualOriginalPivotY = 0f
         virtualOriginalAlpha = 1f
-        virtualOriginalFocusable = true
         virtualOriginalAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
     if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
@@ -139,7 +137,6 @@ internal fun WebViewDriver.ensureVirtualScreen(wv: WebView): VirtualScreenGeomet
     virtualOriginalPivotX = wv.pivotX
     virtualOriginalPivotY = wv.pivotY
     virtualOriginalAlpha = wv.alpha
-    virtualOriginalFocusable = wv.isFocusable
     virtualOriginalAccessibility = wv.importantForAccessibility
     (wv.parent as? ViewGroup)?.removeView(wv)
     wv.alpha = 1f
@@ -267,7 +264,6 @@ internal suspend fun WebViewDriver.screenshotVirtualOnce(drawGrid: Boolean = tru
 internal suspend fun WebViewDriver.screenshotFullPageImpl(): DriverFullPageScreenshot {
     ensureViewport()
     refuseCompressedViewport()
-    hideKeyboardForAgentWebSession()
     val start = readScrollPosition()
     if (start.viewportHeight <= 0 || start.documentHeight <= 0) {
         throw IllegalStateException(

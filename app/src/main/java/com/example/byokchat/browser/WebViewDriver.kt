@@ -421,8 +421,6 @@ class WebViewDriver(
 
     internal var virtualOriginalAlpha: Float = 1f
 
-    internal var virtualOriginalFocusable: Boolean = true
-
     internal var virtualOriginalAccessibility: Int = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
 
     override fun releaseVirtualScreen() =

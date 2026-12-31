@@ -9,7 +9,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String): String? {
-    hideKeyboardForAgentWebSession()
+    agentTouchActive = true
+    try {
+        return fillFieldStepsImpl(selector, value)
+    } finally {
+        agentTouchActive = false
+    }
+}
+
+internal suspend fun WebViewDriver.fillFieldStepsImpl(
+    selector: String,
+    value: String,
+): String? {
     suspend fun directFill(): String? {
         val direct = unquoteJsResult(evaluateJs(fillDirectJs(selector, value)))
         return when {
@@ -37,7 +48,7 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         )
     }
     when (measured.optString("state")) {
-        "direct" -> return directFill().also { hideKeyboardForAgentWebSession() }
+        "direct" -> return directFill()
         "disabled" ->
             throw IllegalStateException("That field is disabled, so it cannot be filled.")
         "locked" ->
@@ -53,10 +64,9 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
     delay(60)
     tapTextFieldHuman(selector)
     delay(80)
-    hideKeyboardForAgentWebSession()
     val prepared = unquoteJsResult(evaluateJs(fillPrepareJs(selector)))
     if (prepared == "direct") {
-        return directFill().also { hideKeyboardForAgentWebSession() }
+        return directFill()
     }
     when {
         prepared == "disabled" ->
@@ -75,7 +85,6 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         simulationEnabled = typingSimulationEnabled,
     )
     for (step in steps) {
-        hideKeyboardForAgentWebSession()
         if (step.delayBeforeMs > 0) delay(step.delayBeforeMs)
         val js = when (step.action) {
             TypingAction.INSERT -> fillCharJs(selector, step.text)
@@ -96,7 +105,6 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
             )
         }
     }
-    hideKeyboardForAgentWebSession()
     val done = unquoteJsResult(evaluateJs(fillFinishJs(selector)))
     return when {
         done.startsWith("{") -> runCatching {
@@ -104,11 +112,10 @@ internal suspend fun WebViewDriver.fillFieldImpl(selector: String, value: String
         }.getOrNull()
         done == "not-found" -> throw IllegalStateException("Field not found on the page.")
         else -> null
-    }.also { hideKeyboardForAgentWebSession() }
+    }
 }
 
 internal suspend fun WebViewDriver.tapTextFieldHuman(selector: String) {
-    hideKeyboardForAgentWebSession()
     val view = try {
         sizedWebViewOrThrow()
     } catch (e: CancellationException) {
@@ -180,52 +187,46 @@ internal suspend fun WebViewDriver.tapTextFieldHuman(selector: String) {
         }
         val fx = (point.x - vox) / vw
         val fy = (point.y - voy) / vh
-        agentTouchActive = true
-        try {
-            withContext(Dispatchers.Main) {
-                if (view.width <= 0 || view.height <= 0) {
-                    throw IllegalStateException(
-                        "The AI tab viewport has no size yet, so " +
-                            "the text field could not be tapped " +
-                            "before typing.",
-                    )
-                }
-                val px = (fx * view.width).toFloat()
-                    .coerceIn(0f, (view.width - 1).toFloat())
-                val py = (fy * view.height).toFloat()
-                    .coerceIn(0f, (view.height - 1).toFloat())
-                val sample = FingerTouchSpec.sample(
-                    kotlin.random.Random,
-                    view.resources.displayMetrics.density.toDouble(),
+        withContext(Dispatchers.Main) {
+            if (view.width <= 0 || view.height <= 0) {
+                throw IllegalStateException(
+                    "The AI tab viewport has no size yet, so " +
+                        "the text field could not be tapped " +
+                        "before typing.",
                 )
-                val downTime = SystemClock.uptimeMillis()
-                val downAccepted = dispatchFingerTouch(
-                    view, MotionEvent.ACTION_DOWN, downTime,
-                    downTime, px, py, sample.contactPx,
-                )
-                if (downAccepted) {
-                    onAgentTap?.invoke(
-                        (fx * 1000).toInt().coerceIn(0, 1000),
-                        (fy * 1000).toInt().coerceIn(0, 1000),
-                    )
-                }
-                delay(sample.holdMs)
-                dispatchFingerTouch(
-                    view, MotionEvent.ACTION_UP, downTime,
-                    SystemClock.uptimeMillis(), px, py,
-                    sample.contactPx,
-                )
-                if (!downAccepted) {
-                    throw IllegalStateException(
-                        "The WebView did not accept the finger " +
-                            "touch on that text field, so the " +
-                            "text was not typed.",
-                    )
-                }
             }
-        } finally {
-            agentTouchActive = false
-            hideKeyboardForAgentWebSession()
+            val px = (fx * view.width).toFloat()
+                .coerceIn(0f, (view.width - 1).toFloat())
+            val py = (fy * view.height).toFloat()
+                .coerceIn(0f, (view.height - 1).toFloat())
+            val sample = FingerTouchSpec.sample(
+                kotlin.random.Random,
+                view.resources.displayMetrics.density.toDouble(),
+            )
+            val downTime = SystemClock.uptimeMillis()
+            val downAccepted = dispatchFingerTouch(
+                view, MotionEvent.ACTION_DOWN, downTime,
+                downTime, px, py, sample.contactPx,
+            )
+            if (downAccepted) {
+                onAgentTap?.invoke(
+                    (fx * 1000).toInt().coerceIn(0, 1000),
+                    (fy * 1000).toInt().coerceIn(0, 1000),
+                )
+            }
+            delay(sample.holdMs)
+            dispatchFingerTouch(
+                view, MotionEvent.ACTION_UP, downTime,
+                SystemClock.uptimeMillis(), px, py,
+                sample.contactPx,
+            )
+            if (!downAccepted) {
+                throw IllegalStateException(
+                    "The WebView did not accept the finger " +
+                        "touch on that text field, so the " +
+                        "text was not typed.",
+                )
+            }
         }
         return
     }
@@ -328,7 +329,6 @@ internal fun WebViewDriver.fillSavedLoginJs(selector: String, value: String): St
     )
 
 internal suspend fun WebViewDriver.selectOptionsImpl(selector: String, values: List<String>) {
-    hideKeyboardForAgentWebSession()
     val valuesJson = values.joinToString(",", "[", "]") { jsString(it) }
     val result = evaluateJs(
         JsAssets.fill(
@@ -353,5 +353,4 @@ internal suspend fun WebViewDriver.selectOptionsImpl(selector: String, values: L
         }
         else -> throw IllegalStateException("Dropdown not found on the page.")
     }
-    hideKeyboardForAgentWebSession()
 }
