@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.currentSiteHost
+import com.example.byokchat.browser.reload
 import com.example.byokchat.browser.ensureFilterListsReady
 import com.example.byokchat.browser.fieldFillingRules
 import com.example.byokchat.browser.knownHosts
