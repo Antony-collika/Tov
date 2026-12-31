@@ -40,6 +40,7 @@ fun BrowserSession.knownHosts(): List<String> {
     store?.sitePermissions().orEmpty().forEach { add(it.host) }
     popupAllowSites().forEach { add(it) }
     strictWhitelistHosts().forEach { add(it) }
+    store?.adBlockAllowlist().orEmpty().forEach { add(it) }
     return hosts.toList()
 }
 
@@ -212,9 +213,6 @@ fun BrowserSession.clearBrowsingData(
         drivers.values.filterIsInstance<WebViewDriver>().forEach { driver ->
             runCatching { driver.webViewOrNull()?.clearCache(true) }
         }
-        appContext?.let { ctx ->
-            runCatching { ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
-        }
     }
     auditLog.log(sessionId, "clear_browsing_data", emptyMap())
 }
@@ -223,8 +221,11 @@ fun BrowserSession.clearSiteData(
     hosts: Collection<String>,
     categories: Set<ClearCategory>,
 ) {
-    val bareHosts = hosts.map { HostFamily.bare(it) }
+    val requestedHosts = hosts.map { HostFamily.bare(it) }
         .filter { it.isNotBlank() }.distinct()
+    val bareHosts = (requestedHosts + knownHosts().filter { known ->
+        requestedHosts.any { known == it || known.endsWith(".$it") }
+    }).distinct()
     if (bareHosts.isEmpty() || categories.isEmpty()) return
     if (ClearCategory.COOKIES in categories ||
         ClearCategory.SITE_DATA in categories
@@ -255,19 +256,22 @@ fun BrowserSession.clearSiteData(
                 }
             }
             if (ClearCategory.COOKIES in categories) cm.flush()
-        }
-    }
-    if (ClearCategory.CACHED_FILES in categories) {
-        drivers.values.filterIsInstance<WebViewDriver>()
-            .forEach { driver ->
-                runCatching {
-                    driver.webViewOrNull()?.clearCache(true)
+            if (ClearCategory.SITE_DATA in categories) {
+                WebStorage.getInstance().getOrigins { origins ->
+                    origins?.keys?.forEach { origin ->
+                        val originHost = HostFamily.bare(
+                            AddressInput.hostOf(origin.toString()),
+                        )
+                        if (requestedHosts.any {
+                                originHost == it ||
+                                    originHost.endsWith(".$it")
+                            }
+                        ) {
+                            WebStorage.getInstance()
+                                .deleteOrigin(origin.toString())
+                        }
+                    }
                 }
-            }
-        appContext?.let { ctx ->
-            runCatching {
-                ctx.cacheDir.listFiles()
-                    ?.forEach { it.deleteRecursively() }
             }
         }
     }

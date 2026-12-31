@@ -30,8 +30,18 @@ object AdBlock {
         return x == y || x.endsWith(".$y") || y.endsWith(".$x")
     }
 
-    fun isAllowlisted(pageHost: String, allowlist: Set<String>): Boolean =
-        allowlist.any { sameSiteFamily(pageHost, it) }
+    fun isAllowlisted(pageHost: String, allowlist: Set<String>): Boolean {
+        val host = HostFamily.bare(pageHost)
+        if (host.isBlank()) return false
+        val blocked = allowlist.any {
+            it.startsWith("!") &&
+                hostMatches(host, HostFamily.bare(it.removePrefix("!")))
+        }
+        if (blocked) return false
+        return allowlist.any {
+            !it.startsWith("!") && hostMatches(host, HostFamily.bare(it))
+        }
+    }
 }
 
 object CloudflareChallenge {

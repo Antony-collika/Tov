@@ -17,7 +17,11 @@
       var allowed = [${allowed}];
       for (var i = 0; i < allowed.length; i++) {
         var a = allowed[i];
-        if (bare === a || bare.endsWith("." + a) || a.endsWith("." + bare)) {
+        if (a.charAt(0) === "!") {
+          var blockedHost = a.slice(1);
+          if (bare === blockedHost || bare.endsWith("." + blockedHost)) break;
+        }
+        if (bare === a || bare.endsWith("." + a)) {
           return "skipped:allowlisted";
         }
       }

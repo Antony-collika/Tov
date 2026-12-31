@@ -208,17 +208,25 @@ internal fun WebViewDriver.applyYouTubeAdBlock() {
 
 internal fun WebViewDriver.applyYouTubeAdBlock(wv: WebView) {
     if (!documentStartSupported) return
-    val youtubeAllowlisted = YoutubeAdBlock.YOUTUBE_HOSTS.any {
-        AdBlock.isAllowlisted(it, adBlockAllowlistProvider())
+    val rules = if (youtubeAdBlock) {
+        YoutubeAdBlock.YOUTUBE_HOSTS
+            .filterNot { AdBlock.isAllowlisted(it, adBlockAllowlistProvider()) }
+            .map { "https://$it" }.toSet()
+    } else {
+        emptySet()
     }
-    if (youtubeAdBlock && !youtubeAllowlisted && adBlockHandler == null) {
+    if (rules == adBlockOriginRules && (rules.isEmpty() || adBlockHandler != null)) {
+        return
+    }
+    runCatching { adBlockHandler?.remove() }
+    adBlockHandler = null
+    adBlockOriginRules = rules
+    if (rules.isNotEmpty()) {
         adBlockHandler = runCatching {
             WebViewCompat.addDocumentStartJavaScript(
-                wv, YoutubeAdBlock.SCRIPT, YoutubeAdBlock.ORIGIN_RULES,
+                wv, YoutubeAdBlock.SCRIPT, rules,
             )
         }.getOrNull()
-    } else if ((!youtubeAdBlock || youtubeAllowlisted) && adBlockHandler != null) {
-        runCatching { adBlockHandler?.remove() }
-        adBlockHandler = null
+        if (adBlockHandler == null) adBlockOriginRules = emptySet()
     }
 }

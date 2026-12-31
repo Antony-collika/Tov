@@ -167,7 +167,34 @@ internal fun WebViewDriver.getOrCreate(): WebView {
     }
     wv.webViewClient = object : WebViewClient() {
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            currentPageHost = AddressInput.hostOf(url)
+            val startedHost = AddressInput.hostOf(url)
+            if (HostFamily.bare(startedHost) != HostFamily.bare(faviconHost)) {
+                this@WebViewDriver.favicon = null
+                faviconHost = ""
+            }
+            if (favicon != null) {
+                this@WebViewDriver.favicon = favicon
+                faviconHost = startedHost
+            }
+            desktopSiteProvider(startedHost)?.let { desired ->
+                if (desired != desktopSite) {
+                    desktopSite = desired
+                    applyDisplaySettings(view)
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastDesktopReloadAtMs > 10000L) {
+                        desktopReloadCount = 0
+                    }
+                    if ((url.startsWith("http://") || url.startsWith("https://")) &&
+                        desktopReloadCount < 2
+                    ) {
+                        lastDesktopReloadUrl = url
+                        lastDesktopReloadAtMs = nowMs
+                        desktopReloadCount++
+                        view.post { runCatching { view.reload() } }
+                    }
+                }
+            }
+            currentPageHost = startedHost
             currentPageUrl = url
             blockedOnPage.set(0)
             applySitePrivacy(view, url)
@@ -505,7 +532,12 @@ internal fun WebViewDriver.getOrCreate(): WebView {
         }
 
         override fun onReceivedIcon(view: WebView, icon: Bitmap) {
+            val iconHost = AddressInput.hostOf(view.url ?: currentPageUrl)
+            if (HostFamily.bare(iconHost) != HostFamily.bare(currentPageHost)) {
+                return
+            }
             favicon = icon
+            faviconHost = iconHost
         }
 
         override fun onCreateWindow(

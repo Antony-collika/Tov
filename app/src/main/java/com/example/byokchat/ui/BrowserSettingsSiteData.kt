@@ -239,7 +239,9 @@ internal fun ColumnScope.BrowserClearSiteDataSettingsPage(
                                 .onSurfaceVariant,
                         )
                         for (category in
-                            ClearCategory.entries
+                            ClearCategory.entries.filter {
+                                it != ClearCategory.CACHED_FILES
+                            }
                         ) {
                             Row(
                                 Modifier.fillMaxWidth()

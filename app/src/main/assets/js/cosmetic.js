@@ -8,7 +8,8 @@
             for(var i=0;i<allowed.length;i++){
               var a=allowed[i].replace(/^www\./,'');
               var h=host.replace(/^www\./,'');
-              if(h===a||h.endsWith('.'+a)||a.endsWith('.'+h))return;
+              if(a.charAt(0)==='!'){var b=a.slice(1);if(h===b||h.endsWith('.'+b))break;}
+              if(h===a||h.endsWith('.'+a))return;
             }
             if(__TOV_CF_CHECK__)return;
 

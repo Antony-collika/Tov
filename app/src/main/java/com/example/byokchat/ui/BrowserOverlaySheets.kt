@@ -603,9 +603,14 @@ internal fun BoxScope.BrowserClearDataDialog(
             var clearDownloads by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { showClearDataDialog = false },
-                title = { Text("Clear browsing data") },
+                title = { Text("Clear browsing data for all sites") },
                 text = {
                     Column {
+                        Text(
+                            "This clears data for every site, not only " +
+                                "the page you are viewing. Passwords, " +
+                                "bookmarks and downloaded files stay.",
+                        )
                         Row(
                             Modifier.fillMaxWidth().clickable { clearHistory = !clearHistory },
                             verticalAlignment = Alignment.CenterVertically,

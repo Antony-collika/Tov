@@ -16,6 +16,17 @@ class AdBlockTest {
         assertFalse(AdBlock.isAllowlisted("notexample.com", allowlist))
         assertFalse(AdBlock.isAllowlisted("example.com.evil.example", allowlist))
         assertFalse(AdBlock.isAllowlisted("", allowlist))
+        assertFalse(
+            AdBlock.isAllowlisted(
+                "example.com", setOf("accounts.example.com"),
+            ),
+        )
+        assertTrue(
+            AdBlock.isAllowlisted(
+                "login.accounts.example.com",
+                setOf("accounts.example.com"),
+            ),
+        )
     }
 
     @Test

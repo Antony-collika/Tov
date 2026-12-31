@@ -88,6 +88,14 @@ class WebViewDriver(
 
     var desktopSite: Boolean = false
 
+    var desktopSiteProvider: (String) -> Boolean? = { null }
+
+    internal var lastDesktopReloadUrl: String = ""
+
+    internal var lastDesktopReloadAtMs: Long = 0L
+
+    internal var desktopReloadCount: Int = 0
+
     var forceEnableZoom: Boolean = true
 
     var userAgentChoice: UserAgentChoice = UserAgentChoice.DEFAULT
@@ -128,6 +136,8 @@ class WebViewDriver(
     var youtubeAdBlock: Boolean = true
 
     internal var adBlockHandler: ScriptHandler? = null
+
+    internal var adBlockOriginRules: Set<String> = emptySet()
 
     var adBlockEnabled: Boolean = true
 
@@ -241,6 +251,10 @@ class WebViewDriver(
     var favicon: Bitmap? = null
         internal set
 
+    @Volatile
+    var faviconHost: String = ""
+        internal set
+
     internal var webView: WebView? = null
 
     override val hasLiveWebView: Boolean get() = webView != null
@@ -314,6 +328,9 @@ class WebViewDriver(
 
     override suspend fun clearFind() =
         clearFindImpl()
+
+    fun liveUrlTitle(): Pair<String, String>? =
+        webView?.let { (it.url ?: "") to (it.title ?: "") }
 
     override suspend fun currentUrl(): String =
         currentUrlImpl()

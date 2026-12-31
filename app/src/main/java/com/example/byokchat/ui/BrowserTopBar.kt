@@ -65,6 +65,13 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import com.example.byokchat.browser.AddressInput
+import com.example.byokchat.browser.ClearCategory
+import com.example.byokchat.browser.clearSiteData
+import com.example.byokchat.browser.refreshViewedTabFromLive
 import com.example.byokchat.AppContainer
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.BrowserOwnership
@@ -147,7 +154,7 @@ internal fun BrowserTopBar(
     var showHandback by showHandbackState
     var showBrowserSettings by showBrowserSettingsState
     var settingsPage by settingsPageState
-    var showClearDataDialog by showClearDataDialogState
+    var clearSiteHost by remember { mutableStateOf<String?>(null) }
     val topRowContainer = when (activeMode) {
         TabMode.INCOGNITO -> MaterialTheme.colorScheme.inverseSurface
         TabMode.AI_COLLAB -> Color.Transparent
@@ -392,6 +399,7 @@ internal fun BrowserTopBar(
                             Box {
                                 Box(
                                     Modifier.size(32.dp).clickable {
+                                        session.refreshViewedTabFromLive()
                                         addressMenuClipboard =
                                             clipboard.getText()?.text?.trim()
                                                 ?.takeIf { it.isNotEmpty() }
@@ -478,14 +486,70 @@ internal fun BrowserTopBar(
                                             addressMenuClipboard?.let { goTo(it) }
                                         },
                                     )
+                                    val lockHost = AddressInput.hostOf(currentUrl)
                                     DropdownMenuItem(
-                                        text = { Text("Clear browsing data") },
+                                        text = {
+                                            Text(
+                                                if (lockHost.isBlank()) {
+                                                    "Clear data for this site"
+                                                } else {
+                                                    "Clear data for $lockHost"
+                                                },
+                                            )
+                                        },
+                                        enabled = lockHost.isNotBlank() &&
+                                            activeMode != TabMode.INCOGNITO &&
+                                            (currentUrl.startsWith("https://") ||
+                                                currentUrl.startsWith("http://")),
                                         onClick = {
                                             showAddressMenu = false
-                                            showClearDataDialog = true
+                                            clearSiteHost = lockHost
                                         },
                                     )
                                 }
+                            }
+                            clearSiteHost?.let { host ->
+                                AlertDialog(
+                                    onDismissRequest = {
+                                        clearSiteHost = null
+                                    },
+                                    title = { Text("Clear data for $host?") },
+                                    text = {
+                                        Text(
+                                            "Cookies, site data and history " +
+                                                "for $host and its subdomains " +
+                                                "will be cleared. Other sites " +
+                                                "are not affected. You may be " +
+                                                "signed out of this site.",
+                                        )
+                                    },
+                                    confirmButton = {
+                                        Button(
+                                            onClick = {
+                                                session.clearSiteData(
+                                                    listOf(host),
+                                                    setOf(
+                                                        ClearCategory.COOKIES,
+                                                        ClearCategory.SITE_DATA,
+                                                        ClearCategory.HISTORY,
+                                                    ),
+                                                )
+                                                clearSiteHost = null
+                                                browserToast(
+                                                    context,
+                                                    "Data cleared for $host",
+                                                )
+                                            },
+                                        ) { Text("Clear") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(
+                                            onClick = {
+                                                clearSiteHost = null
+                                            },
+                                        ) { Text("Cancel") }
+                                    },
+                                )
                             }
                             val rowTitle = BrowserUiText.topRowTitle(
                                 currentTitle, currentUrl,

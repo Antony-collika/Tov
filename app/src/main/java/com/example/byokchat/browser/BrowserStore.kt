@@ -381,8 +381,46 @@ class BrowserStore(context: Context) : UserScriptStore {
         if (root.isBlank()) return
         synchronized(lock) {
             val current = readStringList(KEY_ADBLOCK_ALLOWLIST).toMutableSet()
-            if (allowlisted) current.add(root) else current.remove(root)
+            if (allowlisted) {
+                current.removeAll {
+                    it.startsWith("!") &&
+                        (root == HostFamily.bare(it.removePrefix("!")) ||
+                            root.endsWith(
+                                "." + HostFamily.bare(it.removePrefix("!")),
+                            ))
+                }
+                current.add(root)
+            } else {
+                val coveredByParent = current.any {
+                    !it.startsWith("!") &&
+                        root.endsWith("." + HostFamily.bare(it))
+                }
+                current.remove(root)
+                if (coveredByParent) current.add("!$root")
+            }
             writeStringList(KEY_ADBLOCK_ALLOWLIST, current.toList())
+        }
+    }
+
+    fun desktopSiteForHost(host: String, default: Boolean): Boolean {
+        val bare = HostFamily.bare(host.trim())
+        if (bare.isBlank()) return default
+        return synchronized(lock) {
+            readStringList(KEY_DESKTOP_SITE_HOSTS)
+                .firstOrNull { it.substringBefore('=') == bare }
+                ?.substringAfter('=', "")?.toBooleanStrictOrNull() ?: default
+        }
+    }
+
+    fun setDesktopSiteForHost(host: String, enabled: Boolean) {
+        val bare = HostFamily.bare(host.trim())
+        if (bare.isBlank()) return
+        synchronized(lock) {
+            val current = readStringList(KEY_DESKTOP_SITE_HOSTS)
+                .filterNot { it.substringBefore('=') == bare }
+                .toMutableList()
+            current.add("$bare=$enabled")
+            writeStringList(KEY_DESKTOP_SITE_HOSTS, current)
         }
     }
 
@@ -1025,6 +1063,7 @@ class BrowserStore(context: Context) : UserScriptStore {
         private const val KEY_LOGIN_SKIP_KEYS = "v1_login_skip_keys"
         private const val KEY_ORPHAN_INCOGNITO_PROFILES = "v1_orphan_incognito_profiles"
         private const val KEY_ADBLOCK_ALLOWLIST = "v1_adblock_allowlist"
+        private const val KEY_DESKTOP_SITE_HOSTS = "v1_desktop_site_hosts"
         private const val KEY_DOWNLOAD_GRANT_HOSTS = "v1_download_grant_hosts"
         private const val KEY_DOWNLOAD_GRANT_SUBDOMAINS = "v1_download_grant_subdomains"
         private const val KEY_USER_SCRIPTS = "v1_user_scripts"

@@ -104,8 +104,14 @@ internal fun BrowserSession.onDriverEvent(tabId: String, event: DriverEvent) {
             tab.loading = true; tab.progress = 0; tab.error = null
             tab.layoutReady = false
             if (event.url.isNotBlank()) {
+                if (HostFamily.bare(AddressInput.hostOf(event.url)) !=
+                    HostFamily.bare(AddressInput.hostOf(tab.url))
+                ) {
+                    tab.title = ""
+                }
                 tab.redirects.record(event.url)
                 tab.url = event.url
+                tab.desktopSite = effectiveDesktopSite(tab)
                 tab.autoRunRanIds.clear()
                 tab.autoRunPage = null
                 val host = AddressInput.hostOf(event.url)
@@ -153,8 +159,14 @@ internal fun BrowserSession.onDriverEvent(tabId: String, event: DriverEvent) {
         is DriverEvent.HistoryChanged -> {
             if (event.url.isNotBlank() && event.url != tab.url) {
                 clearPendingUpload(tabId)
+                if (HostFamily.bare(AddressInput.hostOf(event.url)) !=
+                    HostFamily.bare(AddressInput.hostOf(tab.url))
+                ) {
+                    tab.title = ""
+                }
                 tab.redirects.record(event.url)
                 tab.url = event.url
+                tab.desktopSite = effectiveDesktopSite(tab)
                 recordHistory(tab)
                 refreshNavState(tab)
                 val page = ScriptLifetime.pageOf(event.url)
@@ -177,7 +189,15 @@ internal fun BrowserSession.onDriverEvent(tabId: String, event: DriverEvent) {
             passwordController.onPageFinished(tabId, event.url)
             tab.loading = false; tab.error = event.message
             tab.layoutReady = true
-            if (event.url.isNotBlank()) tab.url = event.url
+            if (event.url.isNotBlank()) {
+                if (HostFamily.bare(AddressInput.hostOf(event.url)) !=
+                    HostFamily.bare(AddressInput.hostOf(tab.url))
+                ) {
+                    tab.title = ""
+                }
+                tab.url = event.url
+                tab.desktopSite = effectiveDesktopSite(tab)
+            }
             if (event.detail.isNotBlank()) {
                 auditLog.log(
                     sessionId, "page_error",
@@ -205,7 +225,15 @@ internal fun BrowserSession.onDriverEvent(tabId: String, event: DriverEvent) {
         is DriverEvent.SslErrorEvent -> {
             tab.loading = false; tab.error = event.message
             tab.layoutReady = true
-            if (event.url.isNotBlank()) tab.url = event.url
+            if (event.url.isNotBlank()) {
+                if (HostFamily.bare(AddressInput.hostOf(event.url)) !=
+                    HostFamily.bare(AddressInput.hostOf(tab.url))
+                ) {
+                    tab.title = ""
+                }
+                tab.url = event.url
+                tab.desktopSite = effectiveDesktopSite(tab)
+            }
         }
         DriverEvent.RenderGone -> {
             backgroundMedia?.onTabClosed(tabId)

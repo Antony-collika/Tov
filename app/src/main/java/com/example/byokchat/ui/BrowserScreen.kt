@@ -91,6 +91,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.example.byokchat.browser.browserSettings
 import com.example.byokchat.browser.captureViewedFavicon
+import com.example.byokchat.browser.refreshViewedTabFromLive
 import com.example.byokchat.browser.clearNotice
 import com.example.byokchat.browser.consumeSelectedTextForAi
 import com.example.byokchat.browser.exitFullscreen
@@ -355,6 +356,8 @@ fun BrowserScreen(
     var editingAddress by editingAddressState
     val addressDraftState = remember { mutableStateOf(TextFieldValue("")) }
     var addressDraft by addressDraftState
+    val addressDraftSeedState = remember { mutableStateOf("") }
+    var addressDraftSeed by addressDraftSeedState
     val addressFocus = remember { FocusRequester() }
     LaunchedEffect(editingAddress) {
         if (editingAddress) {
@@ -362,7 +365,21 @@ fun BrowserScreen(
             keyboard?.show()
         }
     }
-    LaunchedEffect(activeTabId) { editingAddress = false }
+    LaunchedEffect(activeTabId) {
+        editingAddress = false
+        session.refreshViewedTabFromLive()
+    }
+    LaunchedEffect(currentUrl, editingAddress) {
+        if (editingAddress && addressDraft.text == addressDraftSeed) {
+            val draft = BrowserUiText.addressDraftFor(currentUrl)
+            if (draft != addressDraftSeed) {
+                addressDraftSeed = draft
+                addressDraft = TextFieldValue(
+                    draft, selection = TextRange(0, draft.length),
+                )
+            }
+        }
+    }
     LaunchedEffect(agentUsingWebOnViewedTab) {
         if (agentUsingWebOnViewedTab) {
             if (editingAddress) keyboard?.hide()
@@ -557,7 +574,11 @@ fun BrowserScreen(
             showDriveHint()
             return
         }
-        val draft = BrowserUiText.addressDraftFor(currentUrl)
+        session.refreshViewedTabFromLive()
+        val liveUrl = session.tabs.value.firstOrNull { it.isActive }?.url
+            ?: currentUrl
+        val draft = BrowserUiText.addressDraftFor(liveUrl)
+        addressDraftSeed = draft
         addressDraft = TextFieldValue(draft, selection = TextRange(0, draft.length))
         editingAddress = true
     }

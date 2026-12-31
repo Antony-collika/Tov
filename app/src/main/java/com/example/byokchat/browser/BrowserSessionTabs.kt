@@ -178,6 +178,43 @@ internal fun BrowserSession.newTabId(): String = UUID.randomUUID().toString().ta
 
 internal fun BrowserSession.viewedTab(): TabState? = viewedTabIdInternal?.let { tabsMap[it] }
 
+internal fun BrowserSession.effectiveDesktopSite(tab: TabState): Boolean {
+    val host = AddressInput.hostOf(tab.url)
+    val settings = browserSettings()
+    return if (tab.mode == TabMode.INCOGNITO) {
+        tab.desktopSite
+    } else if (host.isBlank()) {
+        settings.desktopDefault
+    } else {
+        store?.desktopSiteForHost(host, settings.desktopDefault)
+            ?: settings.desktopDefault
+    }
+}
+
+fun BrowserSession.refreshViewedTabFromLive() {
+    val tab = viewedTab() ?: return
+    val driver = drivers[tab.id] as? WebViewDriver ?: return
+    val live = driver.liveUrlTitle() ?: return
+    var changed = false
+    if (live.first.isNotBlank() && live.first != tab.url) {
+        tab.url = live.first
+        tab.title = live.second
+        changed = true
+    } else if (live.second != tab.title) {
+        tab.title = live.second
+        changed = true
+    }
+    val desktop = driver.desktopSite
+    if (desktop != tab.desktopSite) {
+        tab.desktopSite = desktop
+        changed = true
+    }
+    if (changed) {
+        updateTabsFlow()
+        persistSession()
+    }
+}
+
 internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
     drivers.getOrPut(tab.id) {
         val profile = if (tab.mode == TabMode.INCOGNITO) incognitoProfile() else null
@@ -197,7 +234,21 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
         )
         if (driver is WebViewDriver) {
             val settings = browserSettings()
-            driver.desktopSite = tab.desktopSite || settings.desktopDefault
+            if (driver.hasLiveWebView) {
+                tab.desktopSite = driver.desktopSite
+            } else {
+                tab.desktopSite = effectiveDesktopSite(tab)
+                driver.desktopSite = tab.desktopSite
+            }
+            driver.desktopSiteProvider = { host ->
+                if (host.isBlank() || tab.mode == TabMode.INCOGNITO) {
+                    null
+                } else {
+                    store?.desktopSiteForHost(
+                        host, browserSettings().desktopDefault,
+                    )
+                }
+            }
             driver.userAgentChoice = settings.userAgent
             driver.textZoom = settings.textZoom
             driver.blockThirdPartyCookies = settings.blockThirdPartyCookies
@@ -648,7 +699,7 @@ suspend fun BrowserSession.openUserTab(
 internal fun BrowserSession.createPopupTab(source: TabState, userGesture: Boolean, agentGesture: Boolean): WebView? {
     val tab = TabState(newTabId(), source.mode)
     tab.ownerConversationId = source.ownerConversationId
-    tab.desktopSite = source.desktopSite
+    tab.desktopSite = browserSettings().desktopDefault
     tab.openerTabId = source.id
     tab.loading = true
     tab.popupOpenedAtMs = System.currentTimeMillis()
@@ -1072,15 +1123,24 @@ suspend fun BrowserSession.systemBack(): SystemBackAction {
     }
 }
 
-fun BrowserSession.tabFavicon(id: String): android.graphics.Bitmap? =
-    (drivers[id] as? WebViewDriver)?.favicon
+fun BrowserSession.tabFavicon(id: String): android.graphics.Bitmap? {
+    val tab = tabsMap[id] ?: return null
+    val driver = drivers[id] as? WebViewDriver ?: return null
+    val host = HostFamily.bare(AddressInput.hostOf(tab.url))
+    if (host.isBlank() || HostFamily.bare(driver.faviconHost) != host) {
+        return null
+    }
+    return driver.favicon
+}
 
 fun BrowserSession.captureViewedFavicon() {
     val tab = viewedTab() ?: return
     if (tab.mode == TabMode.INCOGNITO) return
     val host = AddressInput.hostOf(tab.url)
     if (host.isBlank()) return
-    val icon = (drivers[tab.id] as? WebViewDriver)?.favicon ?: return
+    val driver = drivers[tab.id] as? WebViewDriver ?: return
+    if (HostFamily.bare(driver.faviconHost) != HostFamily.bare(host)) return
+    val icon = driver.favicon ?: return
     val scaled = if (icon.width > 64 || icon.height > 64) {
         runCatching {
             android.graphics.Bitmap.createScaledBitmap(icon, 64, 64, true)
@@ -1150,6 +1210,10 @@ suspend fun BrowserSession.setTabMode(id: String, mode: TabMode): BrowserSnapsho
 
 suspend fun BrowserSession.setDesktopSite(id: String, enabled: Boolean): BrowserSnapshot {
     val tab = tabsMap[id] ?: return errorSnapshot("No tab with id $id.")
+    val host = AddressInput.hostOf(tab.url)
+    if (host.isNotBlank() && tab.mode != TabMode.INCOGNITO) {
+        store?.setDesktopSiteForHost(host, enabled)
+    }
     tab.desktopSite = enabled
     (drivers[id] as? WebViewDriver)?.let { driver ->
         driver.desktopSite = enabled
