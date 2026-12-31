@@ -4,7 +4,6 @@ import com.example.byokchat.browser.DirectOrderKind
 import com.example.byokchat.browser.JsAssets
 import com.example.byokchat.browser.PickedElement
 import org.json.JSONArray
-import org.json.JSONObject
 
 internal data class BriefTarget(
     val preview: String,

@@ -943,6 +943,7 @@ fun BrowserScreen(
                 startEditingAddress = ::startEditingAddress,
             )
         },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         val density = LocalDensity.current
         val imeBottomPx = WindowInsets.ime.getBottom(density)
