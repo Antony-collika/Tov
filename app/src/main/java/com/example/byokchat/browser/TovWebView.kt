@@ -2,6 +2,7 @@ package com.example.byokchat.browser
 
 import android.content.Context
 import android.content.MutableContextWrapper
+import android.graphics.Rect
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -69,7 +70,15 @@ class TovWebView(context: Context) : WebView(MutableContextWrapper(context)) {
         super.startActionMode(wrapSelectionCallback(callback), type)
 
     private fun wrapSelectionCallback(original: ActionMode.Callback): ActionMode.Callback =
-        object : ActionMode.Callback {
+        object : ActionMode.Callback2() {
+            override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                if (original is ActionMode.Callback2) {
+                    original.onGetContentRect(mode, view, outRect)
+                } else {
+                    super.onGetContentRect(mode, view, outRect)
+                }
+            }
+
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 val created = original.onCreateActionMode(mode, menu)
                 ensureSendToAi(menu)
