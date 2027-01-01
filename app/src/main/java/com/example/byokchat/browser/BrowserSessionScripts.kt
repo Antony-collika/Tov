@@ -52,7 +52,6 @@ internal fun BrowserSession.earlyAutoRunRegistrations(
             scopeLevel = scopeLevel,
             token = autoRunToken,
             trigger = "load",
-            reportStarted = true,
         )
         AutoRunScripts.originVariants(script)
             .filter { (_, origin) ->
@@ -210,14 +209,13 @@ internal fun BrowserSession.fireAutoRunScripts(
             }
             continue
         }
-        if (!tab.autoRunRanIds.add(script.id)) continue
+        if (script.id in tab.autoRunRanIds) continue
         val js = AutoRunScripts.runJs(
             script = script,
             adBlockAllowlist = adBlockAllowlist(),
             scopeLevel = browserSettings().scriptScope,
             token = autoRunToken,
             trigger = trigger,
-            reportStarted = false,
         )
         scope.launch {
             val result = runCatching {
@@ -225,25 +223,22 @@ internal fun BrowserSession.fireAutoRunScripts(
             }.getOrElse { e ->
                 "error:${e.message ?: e.javaClass.simpleName}"
             }
-            when {
-                result == "started" -> auditAutoRun(
-                    "auto_run.started", script, host, trigger,
-                )
-                result.startsWith("skipped:") -> {
-                    val reason = result.removePrefix("skipped:")
-                    if (reason != "already-ran") {
+            when (val fire = AutoRunScripts.classifyFireResult(result)) {
+                AutoRunScripts.FireResult.Ran ->
+                    tab.autoRunRanIds += script.id
+                is AutoRunScripts.FireResult.Skipped -> {
+                    if (fire.reason != "already-ran") {
                         auditAutoRun(
                             "auto_run.skipped", script, host, trigger,
-                            mapOf("reason" to reason),
+                            mapOf("reason" to fire.reason),
                         )
                     }
                 }
-                else -> auditAutoRun(
-                    "auto_run.error", script, host, trigger,
-                    mapOf(
-                        "error" to result.removePrefix("error:").take(200),
-                    ),
-                )
+                is AutoRunScripts.FireResult.WrapperError ->
+                    auditAutoRun(
+                        "auto_run.error", script, host, trigger,
+                        mapOf("error" to fire.message),
+                    )
             }
         }
     }
@@ -316,7 +311,7 @@ internal fun BrowserSession.onAutoRunReport(tab: TabState, json: String, originH
         if (AdBlock.isNeverBlock(originHost)) return
     }
     if (CloudflareChallenge.isChallengeHost(originHost)) return
-    if (report.outcome == "started") {
+    if (AutoRunScripts.recordsAsRun(report.outcome)) {
         tab.autoRunRanIds += script.id
     }
     if (report.outcome == "locked_changed") {

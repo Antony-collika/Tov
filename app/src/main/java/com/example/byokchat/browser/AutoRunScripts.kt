@@ -150,7 +150,6 @@ object AutoRunScripts {
         scopeLevel: ScriptScopeLevel,
         token: String,
         trigger: String,
-        reportStarted: Boolean,
     ): String {
         val sites = UserScripts.normalizeSites(script.sites)
             .joinToString(",") { JsonPrimitive(it).toString() }
@@ -174,11 +173,30 @@ object AutoRunScripts {
             "trigger" to (JsonPrimitive(trigger)).toString(),
             "scopeLevel" to (JsonPrimitive(scopeLevel.name)).toString(),
             "scopeGuard" to (ScriptLifetime.installGuardJsForCurrentPage(scopeLevel)).toString(),
-            "reportStarted" to (reportStarted).toString(),
             "sensitiveFunction" to (SensitiveFieldClassifier.jsFunction("__tovSensitive")).toString(),
             "wrappedCode" to (wrappedCode(script)).toString(),
         ).trimIndent()
     }
+
+    sealed interface FireResult {
+        data object Ran : FireResult
+        data class Skipped(val reason: String) : FireResult
+        data class WrapperError(val message: String) : FireResult
+    }
+
+    fun classifyFireResult(result: String): FireResult = when {
+        result == "run:entered" || result == "run:finished" ||
+            result == "run:error" -> FireResult.Ran
+        result.startsWith("skipped:") ->
+            FireResult.Skipped(result.removePrefix("skipped:"))
+        else -> FireResult.WrapperError(
+            result.removePrefix("error:").take(200),
+        )
+    }
+
+    fun recordsAsRun(outcome: String): Boolean =
+        outcome == "entered" || outcome == "finished" ||
+            outcome == "error" || outcome == "locked_changed"
 
     fun parseReport(json: String): Report? {
         if (json.isBlank() || json.length > 4096) return null
@@ -189,8 +207,8 @@ object AutoRunScripts {
         val token = str("token")?.takeIf { it.isNotBlank() } ?: return null
         val id = str("id")?.takeIf { it.isNotBlank() } ?: return null
         val outcome = str("outcome")?.takeIf {
-            it == "started" || it == "done" || it == "error" ||
-            it == "locked_changed"
+            it == "entered" || it == "finished" ||
+            it == "error" || it == "locked_changed"
         } ?: return null
         return Report(
             token = token,

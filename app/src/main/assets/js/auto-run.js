@@ -37,7 +37,6 @@
     var runKey = ${guardRunIdPrefix} + page;
     window.__tovAutoRunDone = window.__tovAutoRunDone || {};
     if (window.__tovAutoRunDone[runKey]) return "skipped:already-ran";
-    window.__tovAutoRunDone[runKey] = true;
     var token = ${token};
     var scriptId = ${scriptId};
     var trigger = ${trigger};
@@ -81,7 +80,6 @@
     }
     window.__tovPendingGuardRunId = runKey;
     ${scopeGuard}
-    if (${reportStarted}) report("started", "");
     ${sensitiveFunction}
     function lockedValue(el) {
       return el.isContentEditable ? (el.innerText || el.textContent || "") :
@@ -153,13 +151,15 @@
     }
     var result;
     window.__tovAutoRunOwner = runKey;
+    window.__tovAutoRunDone[runKey] = true;
+    report("entered", "");
     try {
       result = (${wrappedCode});
     } catch (e) {
       seal();
       checkLocked();
       report("error", messageOf(e));
-      return "started";
+      return "run:error";
     }
     seal();
     function seal() {
@@ -171,13 +171,13 @@
       if (guard) guard.sealed = true;
     }
     if (result && typeof result.then === "function") {
-      result.then(function () { checkLocked(); report("done", ""); },
+      result.then(function () { checkLocked(); report("finished", ""); },
         function (e) { checkLocked(); report("error", messageOf(e)); });
-    } else {
-      checkLocked();
-      report("done", "");
+      return "run:entered";
     }
-    return "started";
+    checkLocked();
+    report("finished", "");
+    return "run:finished";
   } catch (e) {
     return "error:" + ((e && e.message) ? String(e.message) : String(e));
   }

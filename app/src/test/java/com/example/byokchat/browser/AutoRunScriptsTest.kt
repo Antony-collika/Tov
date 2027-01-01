@@ -353,7 +353,6 @@ class AutoRunScriptsTest {
             scopeLevel = ScriptScopeLevel.CURRENT_PAGE,
             token = "token-123",
             trigger = "load",
-            reportStarted = true,
         )
         assertTrue(js.contains("window.top !== window.self"))
         assertTrue(js.contains("\"voz.vn\""))
@@ -370,22 +369,71 @@ class AutoRunScriptsTest {
             js.indexOf("__tovPendingGuardRunId") <
                 js.indexOf("floating-ad-wrapper-"),
         )
-        assertTrue(js.contains("report(\"started\""))
-        val direct = AutoRunScripts.runJs(
-            script, emptySet(), ScriptScopeLevel.CURRENT_TAB,
-            "token-123", "page-change", reportStarted = false,
+        assertTrue(js.contains("report(\"entered\""))
+        assertTrue(js.contains("report(\"finished\""))
+        assertFalse(js.contains("report(\"started\""))
+        assertFalse(js.contains("report(\"done\""))
+        assertTrue(
+            js.indexOf("lockedBefore") <
+                js.indexOf("report(\"entered\""),
         )
-        assertFalse(direct.contains("if (true) report(\"started\""))
-        assertTrue(direct.contains("if (false) report(\"started\""))
+        assertTrue(
+            js.indexOf("report(\"entered\"") <
+                js.indexOf("floating-ad-wrapper-"),
+        )
+        assertTrue(
+            js.indexOf("__tovAutoRunDone[runKey] = true") >
+                js.indexOf("lockedBefore"),
+        )
+    }
+
+    @Test
+    fun `only real run results record as run`() {
+        assertEquals(
+            AutoRunScripts.FireResult.Ran,
+            AutoRunScripts.classifyFireResult("run:entered"),
+        )
+        assertEquals(
+            AutoRunScripts.FireResult.Ran,
+            AutoRunScripts.classifyFireResult("run:finished"),
+        )
+        assertEquals(
+            AutoRunScripts.FireResult.Ran,
+            AutoRunScripts.classifyFireResult("run:error"),
+        )
+        assertEquals(
+            AutoRunScripts.FireResult.Skipped("scope"),
+            AutoRunScripts.classifyFireResult("skipped:scope"),
+        )
+        assertTrue(
+            AutoRunScripts.classifyFireResult("error:boom") is
+                AutoRunScripts.FireResult.WrapperError,
+        )
+        assertTrue(AutoRunScripts.recordsAsRun("entered"))
+        assertTrue(AutoRunScripts.recordsAsRun("finished"))
+        assertTrue(AutoRunScripts.recordsAsRun("error"))
+        assertTrue(AutoRunScripts.recordsAsRun("locked_changed"))
+        assertFalse(AutoRunScripts.recordsAsRun("skipped"))
+        assertFalse(AutoRunScripts.recordsAsRun("started"))
     }
 
     @Test
     fun `report parsing accepts only well-formed outcomes`() {
         val report = AutoRunScripts.parseReport(
-            """{"token":"t","id":"bag-1","outcome":"done","error":"","trigger":"load"}""",
+            """{"token":"t","id":"bag-1","outcome":"finished","error":"","trigger":"load"}""",
         )
         assertEquals("bag-1", report!!.scriptId)
-        assertEquals("done", report.outcome)
+        assertEquals("finished", report.outcome)
+        assertNull(
+            AutoRunScripts.parseReport(
+                """{"token":"t","id":"x","outcome":"started"}""",
+            ),
+        )
+        assertNull(
+            AutoRunScripts.parseReport(
+                """{"token":"t","id":"x","outcome":"done"}""",
+            ),
+        )
         assertNull(AutoRunScripts.parseReport("not json"))
         assertNull(AutoRunScripts.parseReport("""{"token":"t"}"""))
         assertNull(
