@@ -58,8 +58,40 @@ suspend fun BrowserSession.navigate(url: String, agentDriven: Boolean = true): B
         return errorSnapshot("That web address does not look valid: $raw")
     }
     if (agentDriven && host.isNotBlank()) {
+        val sensitiveNames = SensitiveUrlQuery.sensitiveNames(full)
+        if (sensitiveNames.isNotEmpty()) {
+            val approval = requestSensitiveApproval(
+                actionLabel =
+                    "Open a page whose address carries " +
+                        "sensitive details?",
+                detail = "Address: " +
+                    SensitiveUrlQuery.maskedUrl(full) +
+                    "\nSensitive details in the address: " +
+                    sensitiveNames.joinToString(", ") +
+                    ". Opening it sends those values to $host.",
+            )
+            auditLog.log(
+                sessionId, "sensitive_query",
+                mapOf(
+                    "host" to host,
+                    "names" to sensitiveNames.joinToString(","),
+                    "approved" to approval.isApproved.toString(),
+                ),
+            )
+            if (!approval.isApproved) {
+                return errorSnapshot(
+                    approval.resultText()
+                        ?: "The page was not opened because its " +
+                            "address carries sensitive details " +
+                            "and it was not approved.",
+                )
+            }
+            awaitAgentDriving()?.let { return errorSnapshot(it) }
+        }
         val access = ensureSiteAccess(
-            host, objectDetail = "Page: $full",
+            host,
+            objectDetail = "Page: " +
+                SensitiveUrlQuery.maskedUrl(full),
         )
         if (!access.isApproved) {
             return errorSnapshot(

@@ -311,6 +311,55 @@ class PrivacySecurityTest {
     }
 
     @Test
+    fun `sensitive query names are detected and masked`() {
+        val url = "https://example.com/reset?token=abc123" +
+            "&password=hunter2&q=shoes&otp=123456"
+        assertEquals(
+            listOf("token", "password", "otp"),
+            SensitiveUrlQuery.sensitiveNames(url),
+        )
+        val masked = SensitiveUrlQuery.maskedUrl(url)
+        assertTrue(masked.contains("token=•••"))
+        assertTrue(masked.contains("password=•••"))
+        assertTrue(masked.contains("otp=•••"))
+        assertTrue(masked.contains("q=shoes"))
+        assertFalse(masked.contains("abc123"))
+        assertFalse(masked.contains("hunter2"))
+        assertFalse(masked.contains("123456"))
+        assertEquals(
+            listOf("access_token", "cardNumber", "code"),
+            SensitiveUrlQuery.sensitiveNames(
+                "https://example.com/cb?access_token=x" +
+                    "&cardNumber=4111&code=authcode",
+            ),
+        )
+        assertEquals(
+            listOf("password", "access_token"),
+            SensitiveUrlQuery.sensitiveNames(
+                "https://alice:secret@example.com/" +
+                    "#access_token=xyz",
+            ),
+        )
+        assertFalse(
+            SensitiveUrlQuery.maskedUrl(
+                "https://alice:secret@example.com/",
+            ).contains("secret"),
+        )
+    }
+
+    @Test
+    fun `ordinary query params pass`() {
+        val url = "https://example.com/search?q=tokenizer" +
+            "&author=ann&filter=cardboard&sort=price" +
+            "&page=2&utm_source=news&promo_code=SAVE10"
+        assertEquals(
+            emptyList<String>(),
+            SensitiveUrlQuery.sensitiveNames(url),
+        )
+        assertEquals(url, SensitiveUrlQuery.maskedUrl(url))
+    }
+
+    @Test
     fun `safe browsing threat labels are plain`() {
         assertEquals("malware", SafeBrowsingText.threatLabel(1))
         assertEquals("phishing", SafeBrowsingText.threatLabel(2))

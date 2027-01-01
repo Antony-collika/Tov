@@ -640,6 +640,49 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `sensitive query asks masked and denial does not load`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.startTask("open link")
+        val ordinary = session.navigate(
+            "https://example.com/search?q=shoes&page=2",
+        )
+        assertTrue(ordinary.ok)
+        assertNull(session.pendingSensitiveApproval.value)
+        val loadsBefore = fakeDriver.loads.size
+        val deniedJob = async {
+            session.navigate(
+                "https://example.com/reset?token=abc123&q=shoes",
+            )
+        }
+        delay(200)
+        val ask = session.pendingSensitiveApproval.value
+        assertNotNull(ask)
+        assertTrue(ask!!.detail.contains("token=•••"))
+        assertFalse(ask.detail.contains("abc123"))
+        session.resolveSensitiveApproval(false)
+        val denied = deniedJob.await()
+        assertFalse(denied.ok)
+        assertEquals(loadsBefore, fakeDriver.loads.size)
+        val approvedJob = async {
+            session.newTab(
+                "https://example.com/reset?otp=123456",
+            )
+        }
+        delay(200)
+        val tabAsk = session.pendingSensitiveApproval.value
+        assertNotNull(tabAsk)
+        assertTrue(tabAsk!!.detail.contains("otp=•••"))
+        assertFalse(tabAsk.detail.contains("123456"))
+        session.resolveSensitiveApproval(true)
+        val approved = approvedJob.await()
+        assertTrue(approved.ok)
+        assertTrue(
+            fakeDriver.loads.any { it.contains("otp=123456") },
+        )
+    }
+
+    @Test
     fun `snapshot hides locked ref and handback uses structured login signal`() = runBlocking {
         val session = newSession()
         approveExample(session)

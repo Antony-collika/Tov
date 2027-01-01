@@ -433,6 +433,133 @@ object SensitiveFieldClassifier {
         ).trimIndent()
 }
 
+object SensitiveUrlQuery {
+
+    private val SENSITIVE_TOKENS = setOf(
+        "password", "passwd", "pwd", "otp", "pin", "token",
+        "secret", "auth", "session", "cvv", "cvc", "card",
+        "payment", "passport", "cccd", "cmnd", "ssn",
+    )
+    private val SENSITIVE_JOINED = setOf(
+        "password", "passwd", "matkhau", "code", "authcode",
+        "otpcode", "onetimecode", "verificationcode",
+        "securitycode", "accesstoken", "authtoken",
+        "refreshtoken", "idtoken", "apikey", "privatekey",
+        "sessionid", "sessionkey", "cardnumber", "ccnumber",
+        "creditcard", "debitcard", "nationalid",
+        "identitynumber", "passportnumber",
+    )
+
+    private fun decode(text: String): String = try {
+        java.net.URLDecoder.decode(text, "UTF-8")
+    } catch (e: Exception) {
+        text
+    }
+
+    fun isSensitiveName(name: String): Boolean {
+        val decoded = decode(name)
+        val tokens = SensitiveFieldClassifier.fold(
+            decoded.replace(
+                Regex("([a-z0-9])([A-Z])"), "$1 $2",
+            ),
+        ).split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return false
+        val joined = tokens.joinToString("")
+        return joined in SENSITIVE_JOINED ||
+            tokens.any { it in SENSITIVE_TOKENS }
+    }
+
+    private fun paramsOf(part: String): List<String> =
+        part.split('&', ';').filter { it.isNotEmpty() }
+
+    private fun paramName(param: String): String =
+        decode(param.substringBefore('='))
+
+    private fun queryAndFragment(url: String): Pair<String, String> {
+        val hash = url.indexOf('#')
+        val beforeHash = if (hash >= 0) url.substring(0, hash) else url
+        val fragment = if (hash >= 0) url.substring(hash + 1) else ""
+        val q = beforeHash.indexOf('?')
+        val query = if (q >= 0) beforeHash.substring(q + 1) else ""
+        return query to fragment
+    }
+
+    private fun userInfo(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return null
+        val authorityStart = schemeEnd + 3
+        val authorityEnd = url.indexOfAny(
+            charArrayOf('/', '?', '#'), authorityStart,
+        ).let { if (it < 0) url.length else it }
+        val authority = url.substring(authorityStart, authorityEnd)
+        val at = authority.lastIndexOf('@')
+        return if (at > 0) authority.substring(0, at) else null
+    }
+
+    fun sensitiveNames(url: String): List<String> {
+        val (query, fragment) = queryAndFragment(url)
+        val names = mutableListOf<String>()
+        if (userInfo(url)?.contains(':') == true) {
+            names += "password"
+        }
+        for (param in paramsOf(query)) {
+            val name = paramName(param)
+            if (isSensitiveName(name)) names += name
+        }
+        if (fragment.contains('=')) {
+            for (param in paramsOf(fragment)) {
+                val name = paramName(param)
+                if (isSensitiveName(name)) names += name
+            }
+        }
+        return names.distinct()
+    }
+
+    private fun maskParams(part: String): String =
+        paramsOf(part).joinToString("&") { param ->
+            val name = param.substringBefore('=')
+            if (isSensitiveName(name) && param.contains('=')) {
+                "$name=•••"
+            } else {
+                param
+            }
+        }
+
+    fun maskedUrl(url: String): String {
+        var result = url
+        val info = userInfo(result)
+        if (info != null && info.contains(':')) {
+            val user = info.substringBefore(':')
+            result = result.replaceFirst("$info@", "$user:•••@")
+        }
+        val hash = result.indexOf('#')
+        val beforeHash = if (hash >= 0) {
+            result.substring(0, hash)
+        } else {
+            result
+        }
+        val fragment = if (hash >= 0) {
+            result.substring(hash + 1)
+        } else {
+            null
+        }
+        val q = beforeHash.indexOf('?')
+        val maskedBefore = if (q >= 0) {
+            beforeHash.substring(0, q + 1) +
+                maskParams(beforeHash.substring(q + 1))
+        } else {
+            beforeHash
+        }
+        return if (fragment == null) {
+            maskedBefore
+        } else if (fragment.contains('=')) {
+            maskedBefore + "#" + maskParams(fragment)
+        } else {
+            maskedBefore + "#" + fragment
+        }
+    }
+}
+
 data class AutofillFieldInfo(
     val selector: String,
     val type: String = "",
