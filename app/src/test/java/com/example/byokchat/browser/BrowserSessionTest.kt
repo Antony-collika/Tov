@@ -629,8 +629,9 @@ class BrowserSessionTest {
             session.notice.value!!.message.contains("3 times"),
         )
         assertEquals(
-            BrowserOwnership.Stopped, session.ownership.value,
+            BrowserOwnership.Paused, session.ownership.value,
         )
+        assertNull(session.taskBrief.value)
         assertTrue(fakeDriver.fills.isEmpty())
         session.beginAgentRun("run-2", "chat-a")
         session.navigate("https://example.com/login")
@@ -1089,8 +1090,12 @@ class BrowserSessionTest {
         val session = newSession()
         approveExample(session)
         session.navigate("https://example.com")
+        val evaluatedBefore = fakeDriver.evaluated.size
         val result = session.runScriptApproved("document.querySelector('input[type=password]').value")
-        assertTrue(result.startsWith("Blocked:"))
+        assertTrue(result.contains("touches a locked password field"))
+        assertTrue(result.contains("blocked attempt 1 of 3"))
+        assertNull(session.pendingScriptApproval.value)
+        assertEquals(evaluatedBefore, fakeDriver.evaluated.size)
     }
 
     @Test
@@ -2103,7 +2108,7 @@ class BrowserSessionTest {
         approveExample(session)
         session.navigate("https://example.com")
         val tabId = session.tabs.value.first { it.isAgentActive }.id
-        fakeDriver.evaluateResult = "\"started\""
+        fakeDriver.evaluateResult = "\"run:finished\""
         fakeDriver.evaluated.clear()
         session.onDriverEvent(
             tabId,

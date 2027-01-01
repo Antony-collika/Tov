@@ -270,4 +270,7 @@ internal class TabState(val id: String, var mode: TabMode = TabMode.USER) {
     val autoRunSkipLogged = mutableSetOf<String>()
 }
 
-internal class BrowserActionError(message: String) : Exception(message)
+internal class BrowserActionError(
+    message: String,
+    val lockedFieldBlocked: Boolean = false,
+) : Exception(message)

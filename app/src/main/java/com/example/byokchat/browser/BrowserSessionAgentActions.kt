@@ -724,7 +724,7 @@ suspend fun BrowserSession.click(ref: Int): BrowserSnapshot {
     ) { tab ->
         val entry = resolveRef(tab, ref)
         lockedFieldGate(LockedRoute.REF_TAP, entry.element)
-            ?.let { throw BrowserActionError(it) }
+            ?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         if (entry.element.type.lowercase() in
             setOf("checkbox", "radio", "range", "select", "date")
         ) {
@@ -760,7 +760,7 @@ suspend fun BrowserSession.clickPoint(x: Int, y: Int, target: String? = null): B
             lockedFieldGate(
                 LockedRoute.POINT_TAP,
                 targetAtPoint.identity.lockedKind ?: "password",
-            )?.let { throw BrowserActionError(it) }
+            )?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         }
         installFilePickHook(tab)
         driverFor(tab).tapRelativePoint(x, y)
@@ -802,7 +802,7 @@ suspend fun BrowserSession.fill(ref: Int, text: String): BrowserSnapshot {
     ) { tab ->
         val entry = resolveRef(tab, ref)
         lockedFieldGate(LockedRoute.FILL, entry.element)
-            ?.let { throw BrowserActionError(it) }
+            ?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         if (entry.element.type == "file") {
             throw BrowserActionError(
                 "That is a file upload input, so text cannot be typed " +
@@ -826,7 +826,7 @@ suspend fun BrowserSession.select(ref: Int, values: List<String>): BrowserSnapsh
     ) { tab ->
         val entry = resolveRef(tab, ref)
         lockedFieldGate(LockedRoute.SELECT, entry.element)
-            ?.let { throw BrowserActionError(it) }
+            ?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         if (entry.element.type == "file") {
             throw BrowserActionError(
                 "That is a file upload input, not a dropdown. Use " +
@@ -1166,7 +1166,7 @@ suspend fun BrowserSession.key(keys: String): BrowserSnapshot =
         if (!KeyGate.isEscape(keys)) {
             driverFor(tab).focusedField()?.let { focused ->
                 lockedFieldGate(LockedRoute.KEY, focused)
-                    ?.let { throw BrowserActionError(it) }
+                    ?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
             }
         }
         installFilePickHook(tab)
@@ -1370,14 +1370,14 @@ suspend fun BrowserSession.dragPoint(
             lockedFieldGate(
                 LockedRoute.DRAG_START,
                 fromTarget.identity.lockedKind ?: "password",
-            )?.let { throw BrowserActionError(it) }
+            )?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         }
         val toTarget = driverFor(tab).tapTargetAt(toX, toY)
         if (toTarget.locked) {
             lockedFieldGate(
                 LockedRoute.DRAG_END,
                 toTarget.identity.lockedKind ?: "password",
-            )?.let { throw BrowserActionError(it) }
+            )?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         }
         driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY)
     }
@@ -1400,7 +1400,7 @@ suspend fun BrowserSession.swipePoint(
             lockedFieldGate(
                 LockedRoute.SWIPE,
                 fromTarget.identity.lockedKind ?: "password",
-            )?.let { throw BrowserActionError(it) }
+            )?.let { throw BrowserActionError(it, lockedFieldBlocked = true) }
         }
         driverFor(tab).swipeRelativePoint(x, y, direction)
     }

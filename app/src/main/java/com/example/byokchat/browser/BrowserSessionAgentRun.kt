@@ -1186,7 +1186,9 @@ internal suspend fun BrowserSession.act(
         ?: return noAiTabSnapshot()
     ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
     val failureKey = "$action:${ref ?: ""}:$actionParams:${tab.url}"
-    if (tab.failureKey == failureKey &&
+    val lockedRefTarget = action in setOf("click", "fill", "select") &&
+        ref?.let { tab.refMap.resolve(it)?.isLocked } == true
+    if (!lockedRefTarget && tab.failureKey == failureKey &&
         BrowserCircuitBreaker.shouldRefuse(tab.failureCount)
     ) {
         return errorSnapshot(
@@ -1238,10 +1240,12 @@ internal suspend fun BrowserSession.act(
         throw e
     } catch (e: Exception) {
         clipboardWatch.stop()
-        recordFailure(
-            tab, failureKey,
-            e.message ?: "it failed with ${e.javaClass.simpleName}",
-        )
+        if (e !is BrowserActionError || !e.lockedFieldBlocked) {
+            recordFailure(
+                tab, failureKey,
+                e.message ?: "it failed with ${e.javaClass.simpleName}",
+            )
+        }
         return errorSnapshot(e.message ?: "Could not $action.")
     }
     stepCounter++
