@@ -191,9 +191,9 @@ internal suspend fun WebViewDriver.pressKeysImpl(keys: String) {
         val focused = runCatching { focusedField() }.getOrNull()
         if (focused?.isLocked == true) {
             throw IllegalStateException(
-                "That field is locked (password, one-time code, " +
-                    "payment or identity), so keys were not sent. " +
-                    "Ask the user to type it.",
+                LockedFieldGate.message(
+                    LockedRoute.KEY, focused.lockedKind, attempt = 0,
+                ),
             )
         }
     }

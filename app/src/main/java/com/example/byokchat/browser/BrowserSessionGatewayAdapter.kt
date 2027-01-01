@@ -71,6 +71,11 @@ class BrowserSessionGatewayAdapter(
         formPreApproved,
     )
 
+    override fun lockedFieldGate(
+        route: LockedRoute,
+        lockedKind: String?,
+    ): String? = session.lockedFieldGate(route, lockedKind)
+
     override fun fieldFillingRules(): List<FieldFillingRule> =
         session.fieldFillingRules()
 

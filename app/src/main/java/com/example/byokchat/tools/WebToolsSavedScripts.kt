@@ -1,5 +1,6 @@
 package com.example.byokchat.tools
 
+import com.example.byokchat.browser.LockedRoute
 import com.example.byokchat.browser.ScriptApproval
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptApprovalOutcome
@@ -278,6 +279,18 @@ internal suspend fun WebTools.executeRunScript(
                 untrusted = UntrustedKind.SCRIPT_OUTPUT,
             ) + "\nSnapshot after the motion:\n" + renderSnapshotForModel(session.readPage())
     }
+    val refs = session.currentRefs()
+    val byRef = refs.associateBy { it.ref }
+    val touched = extractRefNumbers(script.code)
+    val lockedTouched = touched.firstNotNullOfOrNull {
+        byRef[it]?.element?.takeIf { el -> el.isLocked }
+    }
+    if (lockedTouched != null) {
+        lockedGate(
+            session, LockedRoute.SCRIPT,
+            lockedTouched.sensitiveKind ?: "password",
+        )?.let { return it }
+    }
     val wrapped = UserScripts.wrapCode(script, values)
     val origin = ScriptCheckpoint.normalizeOrigin(url)
     when (val check = ScriptCheckpoint.check(wrapped, origin)) {
@@ -286,22 +299,14 @@ internal suspend fun WebTools.executeRunScript(
                 auditSessionId(), "user_script.blocked",
                 mapOf("name" to script.name, "url" to url, "reason" to check.reason),
             )
+            if (check.lockedField) {
+                lockedGate(
+                    session, LockedRoute.SCRIPT, "password",
+                )?.let { return it }
+            }
             return webError("Saved script \"${script.name}\" cannot run: ${check.reason}")
         }
         CheckpointResult.Allowed -> Unit
-    }
-    val refs = session.currentRefs()
-    val byRef = refs.associateBy { it.ref }
-    val touched = extractRefNumbers(script.code)
-    val lockedTouched = touched.firstNotNullOfOrNull {
-        byRef[it]?.element?.takeIf { el -> el.isLocked }
-    }
-    if (lockedTouched != null) {
-        return webError(
-            "Saved script \"${script.name}\" was not run: it touches a " +
-                "locked ${lockedLabel(lockedTouched.sensitiveKind ?: "password").lowercase()} field. " +
-                "Locked fields cannot be read or changed by code.",
-        )
     }
     val stale = touched.firstOrNull { it !in byRef }
     if (stale != null) return staleRefMessage(stale)

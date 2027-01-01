@@ -52,7 +52,11 @@ internal suspend fun WebViewDriver.fillFieldStepsImpl(
         "disabled" ->
             throw IllegalStateException("That field is disabled, so it cannot be filled.")
         "locked" ->
-            throw IllegalStateException("That field is locked, so it cannot be filled.")
+            throw IllegalStateException(
+                LockedFieldGate.message(
+                    LockedRoute.FILL, "password", attempt = 0,
+                ),
+            )
         "not-found" ->
             throw IllegalStateException("Field not found on the page.")
         "ok" -> Unit
@@ -342,7 +346,11 @@ internal suspend fun WebViewDriver.selectOptionsImpl(selector: String, values: L
     val r = unquoteJsResult(result)
     when {
         r == "ok" -> Unit
-        r == "locked" -> throw IllegalStateException("That field is locked, so it cannot be changed.")
+        r == "locked" -> throw IllegalStateException(
+            LockedFieldGate.message(
+                LockedRoute.SELECT, "password", attempt = 0,
+            ),
+        )
         r == "disabled" -> throw IllegalStateException("That dropdown is disabled, so it cannot be changed.")
         r.startsWith("invalid:") -> {
             val parts = r.removePrefix("invalid:").split("|", limit = 2)

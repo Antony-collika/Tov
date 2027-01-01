@@ -1095,6 +1095,7 @@ suspend fun BrowserSession.beginAgentRun(
         browserOwnerRunKey = runKey
     }
     val isNewRun = runKey != null && runKey != previousRunKey
+    if (isNewRun) lockedAttemptCounter.reset(runKey)
     if (isNewRun && runKey != stoppedForRunKey) {
         val wasStopped = _ownership.value == BrowserOwnership.Stopped
         stoppedForRunKey = null
@@ -1203,11 +1204,18 @@ internal suspend fun BrowserSession.act(
                     "page. Re-read the page to get fresh references.",
             )
         }
-        if (fresh?.entry?.element?.isLocked == true) {
+        val freshElement = fresh?.entry?.element
+        if (freshElement?.isLocked == true) {
+            val route = when (action) {
+                "fill" -> LockedRoute.FILL
+                "select" -> LockedRoute.SELECT
+                else -> LockedRoute.REF_TAP
+            }
             return errorSnapshot(
-                "That field is locked (password, one-time code " +
-                    "or payment). The agent cannot use it — ask " +
-                    "the user to type it.",
+                lockedFieldGate(route, freshElement)
+                    ?: LockedFieldGate.message(
+                        route, "password", attempt = 0,
+                    ),
             )
         }
     }
@@ -1426,10 +1434,50 @@ internal fun BrowserSession.neverFillError(
     }
 }
 
-internal fun BrowserSession.lockedRefError(): BrowserActionError =
-    BrowserActionError(
-        "That field is locked (password, one-time code or payment). The agent cannot use it — ask the user to type it.",
+internal fun BrowserSession.lockedFieldGate(
+    route: LockedRoute,
+    lockedKind: String?,
+): String? {
+    if (lockedKind == null) return null
+    val attempt = lockedAttemptCounter.record(
+        browserOwnerRunKey ?: lastAgentRunKey,
     )
+    auditLog.log(
+        sessionId, "locked_field_blocked",
+        mapOf(
+            "route" to route.name.lowercase(),
+            "kind" to lockedKind,
+            "attempts" to attempt.toString(),
+        ),
+    )
+    if (attempt >= LockedFieldGate.MAX_ATTEMPTS) {
+        val message = LockedFieldGate.stopMessage()
+        _notice.value = BrowserNotice(message)
+        stop()
+        return message
+    }
+    return LockedFieldGate.message(route, lockedKind, attempt)
+}
+
+internal fun BrowserSession.lockedFieldGate(
+    route: LockedRoute,
+    identity: FieldIdentity,
+): String? = lockedFieldGate(
+    route,
+    identity.lockedKind,
+)
+
+internal fun BrowserSession.lockedFieldGate(
+    route: LockedRoute,
+    element: com.example.byokchat.tools.DistilledElement,
+): String? = lockedFieldGate(
+    route,
+    if (element.isLocked) {
+        element.sensitiveKind ?: "password"
+    } else {
+        null
+    },
+)
 
 suspend fun BrowserSession.currentUrl(): String {
     val tab = agentTab() ?: return ""
@@ -1468,6 +1516,7 @@ suspend fun BrowserSession.startTask(taskBrief: String) {
     takeoverActive = false
     takeoverPause = null
     _liveBrowserTask.value = null
+    lockedAttemptCounter.reset(browserOwnerRunKey ?: lastAgentRunKey)
     taskGeneration++
     loginGate?.complete(LoginResolution.Skipped)
     loginGate = null

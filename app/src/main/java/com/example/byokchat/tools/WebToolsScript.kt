@@ -1,5 +1,6 @@
 package com.example.byokchat.tools
 
+import com.example.byokchat.browser.LockedRoute
 import com.example.byokchat.browser.ScriptApproval
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptDraft
@@ -29,17 +30,31 @@ internal suspend fun WebTools.executeScript(
     code: String,
 ): String {
     val url = session.currentUrl()
+    val refs = session.currentRefs()
+    val byRef = refs.associateBy { it.ref }
+    val touchedNumbers = extractRefNumbers(code)
+    val lockedTouched = touchedNumbers.firstNotNullOfOrNull {
+        byRef[it]?.element?.takeIf { el -> el.isLocked }
+    }
+    if (lockedTouched != null) {
+        lockedGate(
+            session, LockedRoute.SCRIPT,
+            lockedTouched.sensitiveKind ?: "password",
+        )?.let { return it }
+    }
     val origin = ScriptCheckpoint.normalizeOrigin(url)
     when (val check = ScriptCheckpoint.check(code, origin)) {
         is CheckpointResult.Blocked -> {
             audit.log(auditSessionId(), "script.blocked", mapOf("url" to url, "reason" to check.reason))
+            if (check.lockedField) {
+                lockedGate(
+                    session, LockedRoute.SCRIPT, "password",
+                )?.let { return it }
+            }
             return ApprovalText.systemDenied(check.reason)
         }
         CheckpointResult.Allowed -> Unit
     }
-    val refs = session.currentRefs()
-    val byRef = refs.associateBy { it.ref }
-    val touchedNumbers = extractRefNumbers(code)
     val stale = touchedNumbers.firstOrNull { it !in byRef }
     if (stale != null) return staleRefMessage(stale)
     val context = InterpreterContextBuilder.build(

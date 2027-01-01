@@ -91,9 +91,6 @@ internal fun WebTools.staleRefMessage(ref: Int): String = webError(
     "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
 )
 
-internal fun WebTools.lockedLabel(kind: String): String =
-    com.example.byokchat.browser.LockedFields.kindLabel(kind)
-
 internal fun WebTools.maskingNote(masked: Int, uninspectableFrames: Int): String =
     buildString {
         if (masked > 0) {

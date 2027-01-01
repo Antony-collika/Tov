@@ -3,6 +3,7 @@ package com.example.byokchat.tools
 import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
 import com.example.byokchat.browser.FormFillApproval
+import com.example.byokchat.browser.LockedRoute
 import java.net.URI
 
 
@@ -20,6 +21,16 @@ internal fun WebTools.identityOf(element: DistilledElement): FieldIdentity =
         selector = element.selector,
     )
 
+internal fun WebTools.lockedKindOf(element: DistilledElement): String? =
+    if (element.isLocked) element.sensitiveKind ?: "password" else null
+
+internal fun WebTools.lockedGate(
+    session: BrowserSessionGateway,
+    route: LockedRoute,
+    lockedKind: String?,
+): String? = session.lockedFieldGate(route, lockedKind)
+    ?.let { webError(it) }
+
 internal fun WebTools.hostOf(session: BrowserSessionGateway): String =
     runCatching { URI(session.currentUrl()).host?.lowercase() }
         .getOrNull().orEmpty()
@@ -29,17 +40,13 @@ internal suspend fun WebTools.fillGate(
     items: List<FillApprovalItem>,
     formApproval: Boolean = false,
     preApproved: List<FormFillApproval> = emptyList(),
+    route: LockedRoute = LockedRoute.FILL,
 ): String? {
     if (items.isEmpty()) return null
     val host = hostOf(session)
     val locked = items.firstOrNull { it.identity.isLocked }
     if (locked != null) {
-        return webError(
-            "That field is locked " +
-                "(${lockedLabel(locked.identity.lockedKind ?: "password")}). " +
-                "Password, one-time-code, payment and identity fields " +
-                "cannot be filled.",
-        )
+        return lockedGate(session, route, locked.identity.lockedKind)
     }
     val formPreApproved = preApproved.any { approval ->
         items.all { approval.covers(host, it) }

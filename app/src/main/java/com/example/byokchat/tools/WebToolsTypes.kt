@@ -6,6 +6,8 @@ import com.example.byokchat.browser.ActionContext
 import com.example.byokchat.browser.FieldFillingRule
 import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
+import com.example.byokchat.browser.LockedFieldGate
+import com.example.byokchat.browser.LockedRoute
 import com.example.byokchat.browser.TapTarget
 import com.example.byokchat.browser.UserScript
 import com.example.byokchat.browser.UserScriptApprovalOutcome
@@ -128,6 +130,13 @@ interface BrowserSessionGateway {
         ApprovalOutcome.SystemDenied(
             "Approval is not available in this browser session.",
         )
+
+    fun lockedFieldGate(
+        route: LockedRoute,
+        lockedKind: String?,
+    ): String? = lockedKind?.let {
+        LockedFieldGate.message(route, it, attempt = 1)
+    }
 
     fun fieldFillingRules(): List<FieldFillingRule> = emptyList()
 

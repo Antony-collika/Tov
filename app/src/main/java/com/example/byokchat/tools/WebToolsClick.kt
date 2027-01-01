@@ -6,6 +6,7 @@ import com.example.byokchat.browser.FieldIdentity
 import com.example.byokchat.browser.FillApprovalItem
 import com.example.byokchat.browser.FormFillApproval
 import com.example.byokchat.browser.KeyGate
+import com.example.byokchat.browser.LockedRoute
 import com.example.byokchat.browser.CellGrid
 import com.example.byokchat.browser.isValidRelativePoint
 
@@ -45,13 +46,10 @@ internal suspend fun WebTools.executeClick(
         val entry = fresh?.entry
             ?: session.currentRefs().firstOrNull { it.ref == ref }
         if (entry != null) {
-            if (entry.element.isLocked) {
-                return webError(
-                    "That field is locked (password, one-time code, " +
-                        "payment or identity). Locked fields cannot " +
-                        "be tapped — ask the user to type it.",
-                )
-            }
+            lockedGate(
+                session, LockedRoute.REF_TAP,
+                lockedKindOf(entry.element),
+            )?.let { return it }
             val valueEntry = if (
                 entry.element.type.lowercase() in VALUE_CLICK_TYPES
             ) {
@@ -74,6 +72,7 @@ internal suspend fun WebTools.executeClick(
                             identityOf(valueEntry.element), "toggle",
                         ),
                     ),
+                    route = LockedRoute.REF_TAP,
                 )?.let { return it }
             }
         }
@@ -104,15 +103,16 @@ internal suspend fun WebTools.executeClick(
         return webError("Could not tap that point: ${e.message ?: e.javaClass.simpleName}")
     }
     if (target.locked) {
-        return webError(
-            "That point is on a locked field (password, one-time code or payment). " +
-                "Locked fields cannot be tapped — ask the user to type it.",
-        )
+        lockedGate(
+            session, LockedRoute.POINT_TAP,
+            target.identity.lockedKind ?: "password",
+        )?.let { return it }
     }
     if (target.type.lowercase() in VALUE_CLICK_TYPES) {
         fillGate(
             session,
             listOf(FillApprovalItem(target.identity, "toggle")),
+            route = LockedRoute.POINT_TAP,
         )?.let { return it }
     }
     approvalCheckpoint(
@@ -153,6 +153,7 @@ internal suspend fun WebTools.executeSelect(
             ),
         ),
         preApproved = preApproved,
+        route = LockedRoute.SELECT,
     )?.let { return it }
     sensitiveCheckpoint(
         session, ref,
@@ -171,11 +172,9 @@ internal suspend fun WebTools.executeKey(
 ): String {
     val focused = runCatching { session.focusedField() }.getOrNull()
     if (focused?.isLocked == true && !KeyGate.isEscape(keys)) {
-        return webError(
-            "That field is locked (password, one-time code, " +
-                "payment or identity), so keys were not sent. " +
-                "Ask the user to type it.",
-        )
+        lockedGate(
+            session, LockedRoute.KEY, focused.lockedKind,
+        )?.let { return it }
     }
     if (KeyGate.changesValue(keys)) {
         val identity = focused ?: FieldIdentity(type = "unknown")
@@ -197,6 +196,7 @@ internal suspend fun WebTools.executeKey(
             fillGate(
                 session,
                 listOf(FillApprovalItem(identity, "key: $keys")),
+                route = LockedRoute.KEY,
             )?.let { return it }
         }
     }

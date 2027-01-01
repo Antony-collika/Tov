@@ -312,6 +312,89 @@ object LockedFields {
         }
 }
 
+enum class LockedRoute {
+    REF_TAP, POINT_TAP, FILL, SELECT, DRAG_START, DRAG_END,
+    SWIPE, KEY, SCRIPT, FILL_FOCUSED,
+}
+
+object LockedFieldGate {
+    const val MAX_ATTEMPTS = 3
+
+    fun message(
+        route: LockedRoute,
+        lockedKind: String?,
+        attempt: Int,
+    ): String {
+        val kind = LockedFields.kindLabel(lockedKind).lowercase()
+        val base = when (route) {
+            LockedRoute.REF_TAP ->
+                "That field is locked ($kind). Locked fields " +
+                    "cannot be tapped — ask the user to type it."
+            LockedRoute.POINT_TAP ->
+                "That point is on a locked field ($kind). " +
+                    "Locked fields cannot be tapped — ask the " +
+                    "user to type it."
+            LockedRoute.FILL, LockedRoute.FILL_FOCUSED ->
+                "That field is locked ($kind). Password, " +
+                    "one-time-code, payment and identity fields " +
+                    "cannot be filled. Ask the user to type it."
+            LockedRoute.SELECT ->
+                "That field is locked ($kind), so it cannot " +
+                    "be changed. Ask the user to type it."
+            LockedRoute.DRAG_START ->
+                "That drag starts on a locked field ($kind), " +
+                    "so it was not performed."
+            LockedRoute.DRAG_END ->
+                "That drag ends on a locked field ($kind), " +
+                    "so it was not performed."
+            LockedRoute.SWIPE ->
+                "That swipe starts on a locked field ($kind), " +
+                    "so it was not performed."
+            LockedRoute.KEY ->
+                "That field is locked ($kind), so keys were " +
+                    "not sent. Ask the user to type it."
+            LockedRoute.SCRIPT ->
+                "That script touches a locked $kind field. " +
+                    "Locked fields cannot be read or changed " +
+                    "by code."
+        }
+        return if (attempt in 1 until MAX_ATTEMPTS) {
+            "$base This is blocked attempt $attempt of " +
+                "$MAX_ATTEMPTS in this run; a third blocked " +
+                "attempt stops the run."
+        } else {
+            base
+        }
+    }
+
+    fun stopMessage(): String =
+        "The agent tried to use a locked field " +
+            "$MAX_ATTEMPTS times in this run, so the run was " +
+            "stopped. Locked fields (password, one-time code, " +
+            "payment or identity) can only be typed by the user."
+}
+
+class LockedAttemptCounter {
+    private var runKey: String? = null
+    private var count: Int = 0
+
+    val attempts: Int get() = count
+
+    fun record(key: String?): Int {
+        if (key != runKey) {
+            runKey = key
+            count = 0
+        }
+        count++
+        return count
+    }
+
+    fun reset(key: String? = null) {
+        runKey = key
+        count = 0
+    }
+}
+
 object LockedFieldGuard {
     fun snapshotJs(): String =
         JsAssets.fill(

@@ -823,10 +823,15 @@ suspend fun BrowserSession.requestFillApproval(
             it.identity, rules, siteGranted = profile != null,
         )
     }
-    results.firstOrNull { it.decision == FillGateDecision.LOCKED }
+    items.firstOrNull { it.identity.isLocked }
         ?.let {
             return ApprovalOutcome.SystemDenied(
-                "That field is locked, so it cannot be filled.",
+                lockedFieldGate(
+                    LockedRoute.FILL,
+                    it.identity.lockedKind ?: "password",
+                ) ?: LockedFieldGate.message(
+                    LockedRoute.FILL, "password", attempt = 0,
+                ),
             )
         }
     results.firstOrNull { it.decision == FillGateDecision.NEVER }

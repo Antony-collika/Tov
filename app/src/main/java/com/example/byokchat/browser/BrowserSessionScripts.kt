@@ -366,6 +366,10 @@ suspend fun BrowserSession.runScriptApproved(
     val checkpoint = ScriptCheckpoint.check(code, originOf(tab.url))
     if (checkpoint is CheckpointResult.Blocked) {
         auditLog.log(sessionId, "script_blocked", mapOf("reason" to checkpoint.reason))
+        if (checkpoint.lockedField) {
+            lockedFieldGate(LockedRoute.SCRIPT, "password")
+                ?.let { return it }
+        }
         return "Blocked: ${checkpoint.reason}"
     }
     ensureTabLive(tab, agentDriven = true, timeoutMs = settleTimeoutMs)
@@ -539,8 +543,18 @@ suspend fun BrowserSession.runScriptApproved(
                                     code, originOf(newUrl),
                                 )
                                 if (recheck is CheckpointResult.Blocked) {
-                                    outcome = "Saved script stopped" +
-                                        "${progressNote()}: ${recheck.reason}"
+                                    outcome = if (recheck.lockedField) {
+                                        lockedFieldGate(
+                                            LockedRoute.SCRIPT,
+                                            "password",
+                                        ) ?: "Saved script stopped" +
+                                            "${progressNote()}: " +
+                                            recheck.reason
+                                    } else {
+                                        "Saved script stopped" +
+                                            "${progressNote()}: " +
+                                            recheck.reason
+                                    }
                                 } else {
                                     continuations++
                                     resumeAt = progress.resumeAt

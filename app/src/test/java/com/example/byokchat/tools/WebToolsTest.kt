@@ -1198,6 +1198,41 @@ class WebToolsTest {
     }
 
     @Test
+    fun lockedGateBlocksClickSelectDragSwipeAndScriptRoutes() = runBlocking {
+        val gateway = FakeGateway(
+            refs = listOf(
+                refEntry(
+                    3, label = "Password", isLocked = true,
+                    sensitiveKind = "password", type = "password",
+                ),
+            ),
+        )
+        val click = WebTools.executeClick(gateway, ref = 3, x = null, y = null)
+        assertTrue(click.contains("locked"))
+        assertTrue(gateway.clickCalls.isEmpty())
+        val select = WebTools.executeSelect(gateway, 3, listOf("x"))
+        assertTrue(select.contains("locked"))
+        gateway.tapTarget = com.example.byokchat.browser.TapTarget(
+            "Password", locked = true,
+        )
+        val drag = WebTools.executeDrag(gateway, "H14", "H20")
+        assertTrue(drag.contains("drag starts on a locked field"))
+        val swipe = WebTools.executeSwipe(gateway, "H14", "up")
+        assertTrue(swipe.contains("swipe starts on a locked field"))
+        val interpreter = CountingInterpreter(
+            """{"explanation": "x", "clean": true, "reason": null}""",
+        )
+        val (script, _) = runScript(
+            gateway, interpreter,
+            "document.querySelector('[ref=3]').value",
+        )
+        assertTrue(script.contains("locked password field"))
+        assertFalse(script.contains("ref=3"))
+        assertEquals(0, interpreter.calls)
+        assertTrue(gateway.scriptCalls.isEmpty())
+    }
+
+    @Test
     fun clickDescriptionExplainsRefDefaultAndPointFallback() {
         val tool = tools().first { it.uid == "web.click" }
         assertTrue(

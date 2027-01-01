@@ -392,6 +392,8 @@ class BrowserSession(
 
     internal var browserOwnerRunKey: String? = null
 
+    internal val lockedAttemptCounter = LockedAttemptCounter()
+
     internal val _liveBrowserTask = MutableStateFlow<LiveBrowserTask?>(null)
 
     val liveBrowserTask: StateFlow<LiveBrowserTask?> =

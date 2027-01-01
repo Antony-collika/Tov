@@ -1,6 +1,7 @@
 package com.example.byokchat.tools
 
 import com.example.byokchat.browser.FillApprovalItem
+import com.example.byokchat.browser.LockedRoute
 import com.example.byokchat.browser.CellGrid
 
 
@@ -63,16 +64,26 @@ internal suspend fun WebTools.executeDrag(
     val target = try { session.tapTargetAt(start.centreX, start.centreY) }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { return webError("Could not drag from $from: ${e.message ?: e.javaClass.simpleName}") }
-    if (target.locked) return webError("That drag starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    if (target.locked) {
+        lockedGate(
+            session, LockedRoute.DRAG_START,
+            target.identity.lockedKind ?: "password",
+        )?.let { return it }
+    }
     val destination = try { session.tapTargetAt(end.centreX, end.centreY) }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { return webError("Could not check the drag destination: ${e.message ?: e.javaClass.simpleName}") }
-    if (destination.locked) return webError("That drag ends on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    if (destination.locked) {
+        lockedGate(
+            session, LockedRoute.DRAG_END,
+            destination.identity.lockedKind ?: "password",
+        )?.let { return it }
+    }
     val dragItems = listOf(target, destination)
         .filter { it.type.lowercase() in VALUE_CLICK_TYPES }
         .map { FillApprovalItem(it.identity, "drag") }
     if (dragItems.isNotEmpty()) {
-        fillGate(session, dragItems)?.let { return it }
+        fillGate(session, dragItems, route = LockedRoute.DRAG_START)?.let { return it }
     }
     val startContext = tapActionContext(session, "click", target)
     val endContext = tapActionContext(session, "click", destination)
@@ -106,11 +117,17 @@ internal suspend fun WebTools.executeSwipe(
     val target = try { session.tapTargetAt(start.centreX, start.centreY) }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { return webError("Could not swipe from $from: ${e.message ?: e.javaClass.simpleName}") }
-    if (target.locked) return webError("That swipe starts on a locked field (password, one-time code, payment or identity), so it was not performed.")
+    if (target.locked) {
+        lockedGate(
+            session, LockedRoute.SWIPE,
+            target.identity.lockedKind ?: "password",
+        )?.let { return it }
+    }
     if (target.type.lowercase() in VALUE_CLICK_TYPES) {
         fillGate(
             session,
             listOf(FillApprovalItem(target.identity, "swipe")),
+            route = LockedRoute.SWIPE,
         )?.let { return it }
     }
     approvalCheckpoint(

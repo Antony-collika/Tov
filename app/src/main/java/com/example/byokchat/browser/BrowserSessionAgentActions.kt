@@ -691,7 +691,8 @@ suspend fun BrowserSession.click(ref: Int): BrowserSnapshot {
         },
     ) { tab ->
         val entry = resolveRef(tab, ref)
-        if (entry.element.isLocked) throw lockedRefError()
+        lockedFieldGate(LockedRoute.REF_TAP, entry.element)
+            ?.let { throw BrowserActionError(it) }
         if (entry.element.type.lowercase() in
             setOf("checkbox", "radio", "range", "select", "date")
         ) {
@@ -722,6 +723,13 @@ suspend fun BrowserSession.clickPoint(x: Int, y: Int, target: String? = null): B
             else "tapped $target."
         },
     ) { tab ->
+        val targetAtPoint = driverFor(tab).tapTargetAt(x, y)
+        if (targetAtPoint.locked) {
+            lockedFieldGate(
+                LockedRoute.POINT_TAP,
+                targetAtPoint.identity.lockedKind ?: "password",
+            )?.let { throw BrowserActionError(it) }
+        }
         installFilePickHook(tab)
         driverFor(tab).tapRelativePoint(x, y)
     }
@@ -761,7 +769,8 @@ suspend fun BrowserSession.fill(ref: Int, text: String): BrowserSnapshot {
         },
     ) { tab ->
         val entry = resolveRef(tab, ref)
-        if (entry.element.isLocked) throw lockedRefError()
+        lockedFieldGate(LockedRoute.FILL, entry.element)
+            ?.let { throw BrowserActionError(it) }
         if (entry.element.type == "file") {
             throw BrowserActionError(
                 "That is a file upload input, so text cannot be typed " +
@@ -784,7 +793,8 @@ suspend fun BrowserSession.select(ref: Int, values: List<String>): BrowserSnapsh
         actionParams = "ref=$ref,values=${values.joinToString(",")}",
     ) { tab ->
         val entry = resolveRef(tab, ref)
-        if (entry.element.isLocked) throw lockedRefError()
+        lockedFieldGate(LockedRoute.SELECT, entry.element)
+            ?.let { throw BrowserActionError(it) }
         if (entry.element.type == "file") {
             throw BrowserActionError(
                 "That is a file upload input, not a dropdown. Use " +
@@ -1121,6 +1131,12 @@ suspend fun BrowserSession.key(keys: String): BrowserSnapshot =
         "key", null, auditDetail = { mapOf("keys" to keys) },
         actionParams = "keys=$keys",
     ) { tab ->
+        if (!KeyGate.isEscape(keys)) {
+            driverFor(tab).focusedField()?.let { focused ->
+                lockedFieldGate(LockedRoute.KEY, focused)
+                    ?.let { throw BrowserActionError(it) }
+            }
+        }
         installFilePickHook(tab)
         driverFor(tab).pressKeys(keys)
     }
@@ -1316,7 +1332,23 @@ suspend fun BrowserSession.dragPoint(
         targetNote = {
             if (target.isNullOrBlank()) "dragged on the page." else "dragged $target."
         },
-    ) { tab -> driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY) }
+    ) { tab ->
+        val fromTarget = driverFor(tab).tapTargetAt(fromX, fromY)
+        if (fromTarget.locked) {
+            lockedFieldGate(
+                LockedRoute.DRAG_START,
+                fromTarget.identity.lockedKind ?: "password",
+            )?.let { throw BrowserActionError(it) }
+        }
+        val toTarget = driverFor(tab).tapTargetAt(toX, toY)
+        if (toTarget.locked) {
+            lockedFieldGate(
+                LockedRoute.DRAG_END,
+                toTarget.identity.lockedKind ?: "password",
+            )?.let { throw BrowserActionError(it) }
+        }
+        driverFor(tab).dragRelativePoint(fromX, fromY, toX, toY)
+    }
 
 suspend fun BrowserSession.swipePoint(
     x: Int, y: Int, direction: String, target: String? = null,
@@ -1330,4 +1362,13 @@ suspend fun BrowserSession.swipePoint(
             if (target.isNullOrBlank()) "swiped $direction on the page."
             else "swiped $direction from $target."
         },
-    ) { tab -> driverFor(tab).swipeRelativePoint(x, y, direction) }
+    ) { tab ->
+        val fromTarget = driverFor(tab).tapTargetAt(x, y)
+        if (fromTarget.locked) {
+            lockedFieldGate(
+                LockedRoute.SWIPE,
+                fromTarget.identity.lockedKind ?: "password",
+            )?.let { throw BrowserActionError(it) }
+        }
+        driverFor(tab).swipeRelativePoint(x, y, direction)
+    }

@@ -611,6 +611,35 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `third locked attempt stops run and new run resets`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.beginAgentRun("run-1", "chat-a")
+        session.navigate("https://example.com/login")
+        session.resolveLogin(LoginResolution.Skipped)
+        val first = session.fill(2, "hunter2")
+        assertTrue(first.error!!.contains("blocked attempt 1 of 3"))
+        val second = session.fill(2, "hunter2")
+        assertTrue(second.error!!.contains("blocked attempt 2 of 3"))
+        val third = session.fill(2, "hunter2")
+        assertFalse(third.ok)
+        assertTrue(third.error!!.contains("run was stopped"))
+        assertTrue(
+            session.notice.value!!.message.contains("3 times"),
+        )
+        assertEquals(
+            BrowserOwnership.Stopped, session.ownership.value,
+        )
+        assertTrue(fakeDriver.fills.isEmpty())
+        session.beginAgentRun("run-2", "chat-a")
+        session.navigate("https://example.com/login")
+        session.resolveLogin(LoginResolution.Skipped)
+        val fresh = session.fill(2, "hunter2")
+        assertTrue(fresh.error!!.contains("blocked attempt 1 of 3"))
+    }
+
+    @Test
     fun `snapshot hides locked ref and handback uses structured login signal`() = runBlocking {
         val session = newSession()
         approveExample(session)

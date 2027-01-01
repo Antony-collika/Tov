@@ -269,6 +269,40 @@ class AgentAccessTest {
     }
 
     @Test
+    fun lockedGateBlocksEveryRoute() {
+        for (route in LockedRoute.entries) {
+            val message = LockedFieldGate.message(
+                route, "password", attempt = 1,
+            )
+            assertTrue(route.name, message.contains("locked"))
+            assertTrue(
+                route.name,
+                message.contains("blocked attempt 1 of 3"),
+            )
+        }
+        assertTrue(
+            LockedFieldGate.message(
+                LockedRoute.FILL_FOCUSED, "otp", attempt = 2,
+            ).contains("one-time code"),
+        )
+        assertTrue(
+            LockedFieldGate.stopMessage().contains("3 times"),
+        )
+    }
+
+    @Test
+    fun lockedAttemptCounterResetsOnNewRun() {
+        val counter = LockedAttemptCounter()
+        assertEquals(1, counter.record("run-a"))
+        assertEquals(2, counter.record("run-a"))
+        assertEquals(3, counter.record("run-a"))
+        assertEquals(1, counter.record("run-b"))
+        counter.reset("run-c")
+        assertEquals(0, counter.attempts)
+        assertEquals(1, counter.record("run-c"))
+    }
+
+    @Test
     fun lockedGuardJsSnapshotsAndClears() {
         assertTrue(LockedFieldGuard.snapshotJs().contains("__tovLockedFields"))
         val clear = LockedFieldGuard.clearChangedJs("[]")

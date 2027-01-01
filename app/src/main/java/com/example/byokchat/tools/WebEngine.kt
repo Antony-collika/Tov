@@ -733,7 +733,10 @@ object SnapshotBuilder {
 
 sealed interface CheckpointResult {
     data object Allowed : CheckpointResult
-    data class Blocked(val reason: String) : CheckpointResult
+    data class Blocked(
+        val reason: String,
+        val lockedField: Boolean = false,
+    ) : CheckpointResult
 }
 
 object ScriptCheckpoint {
@@ -827,6 +830,7 @@ object ScriptCheckpoint {
         if (passwordSelector.containsMatchIn(code) || passwordNameInQuery.containsMatchIn(code)) {
             return CheckpointResult.Blocked(
                 "The code selects a password, one-time-code or payment field. Those fields are locked and cannot be read by code.",
+                lockedField = true,
             )
         }
         if (storageRead.containsMatchIn(code)) {
