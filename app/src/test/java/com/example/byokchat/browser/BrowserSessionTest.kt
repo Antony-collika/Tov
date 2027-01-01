@@ -611,6 +611,30 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `snapshot hides locked ref and handback uses structured login signal`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        fakeDriver.pageElements = listOf(usernameEl(), passwordEl())
+        session.startTask("sign in")
+        val snap = session.navigate("https://example.com/login")
+        assertTrue(snap.ok)
+        assertTrue(snap.needsLoginDetails)
+        assertTrue(
+            snap.snapshotText.contains(
+                com.example.byokchat.tools.SnapshotBuilder
+                    .LOGIN_DETAILS_SIGNAL,
+            ),
+        )
+        assertFalse(snap.snapshotText.contains("[locked]"))
+        assertFalse(snap.snapshotText.contains("ref=2"))
+        session.resolveLogin(LoginResolution.Skipped)
+        session.takeOver()
+        val handback = session.handBack()
+        assertTrue(handback.loginDetected)
+        assertTrue(handback.summary.contains("sign-in form"))
+    }
+
+    @Test
     fun `login field pauses the loop until the user resolves it`() = runBlocking {
         val session = newSession()
         approveExample(session)

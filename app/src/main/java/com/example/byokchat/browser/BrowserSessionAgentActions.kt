@@ -563,7 +563,10 @@ suspend fun BrowserSession.find(query: String): BrowserSnapshot {
             ?.let { append("\n").append(it) }
         popupEvents.drainLines().forEach { append("\n").append(it) }
     }
-    val actionable = matches.count { FindMatcher.isActionable(it.element) }
+    val visibleMatches = matches.filter { !it.element.isLocked }
+    val actionable = visibleMatches.count {
+        FindMatcher.isActionable(it.element)
+    }
     auditRead(
         "find", scanned.url,
         mapOf("matches" to matches.size.toString()),
@@ -573,15 +576,16 @@ suspend fun BrowserSession.find(query: String): BrowserSnapshot {
         stateLine = stateLine,
         note = listOfNotNull(
             consumeNotice(),
-            if (matches.isNotEmpty()) {
-                "${matches.size} match(es): $actionable actionable, " +
-                    "${matches.size - actionable} text/context only."
+            if (visibleMatches.isNotEmpty()) {
+                "${visibleMatches.size} match(es): $actionable actionable, " +
+                    "${visibleMatches.size - actionable} text/context only."
             } else null,
         ).joinToString("\n").ifBlank { null },
         tabId = tab.id,
         effect = BrowserEffect.READ,
         presentation = scanned.presentation,
         longBlocks = findBlocks,
+        needsLoginDetails = scanned.needsLoginDetails,
     )
 }
 

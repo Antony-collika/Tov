@@ -1,6 +1,7 @@
 package com.example.byokchat.tools
 
 import com.example.byokchat.browser.JsAssets
+import com.example.byokchat.browser.LockedFields
 import com.example.byokchat.browser.SensitiveFieldClassifier
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -483,6 +484,10 @@ data class SnapshotLongBlock(
 )
 
 object SnapshotBuilder {
+    const val LOGIN_DETAILS_SIGNAL: String =
+        "login: this page needs the user to enter their login " +
+            "details themselves; locked fields are not shown and " +
+            "the agent cannot use them."
     const val SNAPSHOT_MAX_CHARS = 20_000
     const val TRUNCATION_NOTE =
         "…snapshot cut for length — the omitted elements are counted above; " +
@@ -514,10 +519,15 @@ object SnapshotBuilder {
         val renderer = Renderer(placeholders)
         val header = "Page: ${excerpt(pageTitle, 200)} (${excerpt(pageUrl, 300)})" +
             cutNote("title", pageTitle.length, 200) + cutNote("address", pageUrl.length, 300)
-        val inViewLines = entries.map { (ref, el) ->
-            "  ".repeat(el.depth.coerceIn(0, 10)) + renderer.renderLine(ref, el)
-        }
-        val belowLines = belowEntries.map { (ref, el) -> renderer.renderCompactLine(ref, el) }
+        val needsLoginDetails = entries.any { it.element.isLocked } ||
+            belowEntries.any { it.element.isLocked }
+        val inViewLines = entries.filter { !it.element.isLocked }
+            .map { (ref, el) ->
+                "  ".repeat(el.depth.coerceIn(0, 10)) +
+                    renderer.renderLine(ref, el)
+            }
+        val belowLines = belowEntries.filter { !it.element.isLocked }
+            .map { (ref, el) -> renderer.renderCompactLine(ref, el) }
         val belowRemaining = (belowTotal - belowEntries.size).coerceAtLeast(0)
 
         val belowText = if (belowLines.isEmpty()) "" else
@@ -525,6 +535,7 @@ object SnapshotBuilder {
                 if (belowRemaining > 0) "\n+$belowRemaining more below" else ""
         val reserve = minOf(belowText.length, 4_000) + 400
         val lines = mutableListOf(header)
+        if (needsLoginDetails) lines += LOGIN_DETAILS_SIGNAL
         if (belowLines.isNotEmpty()) lines += "In view:"
         var used = lines.sumOf { it.length + 1 }
         fun effective(line: String): Int =
@@ -619,6 +630,7 @@ object SnapshotBuilder {
         }
 
         fun renderCompactLine(ref: Int, el: DistilledElement): String {
+            if (el.isLocked) return LOGIN_DETAILS_SIGNAL
             val cut = if (el.labelLength > el.label.length) {
                 " …[label cut for length: ${el.labelLength} characters in full; " +
                     "read it with web_get_text ref=$ref]"
@@ -627,15 +639,7 @@ object SnapshotBuilder {
         }
 
         fun renderLine(ref: Int, el: DistilledElement): String {
-            if (el.isLocked) {
-                val generic = when (el.sensitiveKind) {
-                    "otp" -> "One-time code"
-                    "payment" -> "Payment"
-                    "identity" -> "Identity document"
-                    else -> "Password"
-                }
-                return """- textbox "$generic" [ref=$ref] [locked]"""
-            }
+            if (el.isLocked) return LOGIN_DETAILS_SIGNAL
             if (el.role == "text") {
                 val total = maxOf(el.fullTextLength, el.labelLength)
                 if (total <= el.label.length) return "- text: ${el.label}"
@@ -1023,12 +1027,11 @@ data class TouchedRef(
     val description: String,
 )
 
-data class LockedRef(val ref: Int, val kind: String)
-
 data class InterpreterContext(
     val code: String,
     val touchedRefs: List<TouchedRef>,
-    val lockedRefs: List<LockedRef>,
+    val lockedFieldKinds: List<String>,
+    val touchesLockedField: Boolean = false,
     val task: String,
     val pageUrl: String,
     val pageTitle: String,
@@ -1049,13 +1052,9 @@ data class InterpreterContext(
             }
         }
         appendLine()
-        if (lockedRefs.isEmpty()) {
-            appendLine("Locked fields on this page: none.")
-        } else {
-            appendLine("Locked fields on this page (the code must not read these):")
-            for (l in lockedRefs) {
-                appendLine("- [ref=${l.ref}] ${l.kind} [locked]")
-            }
+        appendLine(LockedFields.summary(lockedFieldKinds))
+        if (touchesLockedField) {
+            appendLine("The code touches a locked field.")
         }
     }
 }
@@ -1071,14 +1070,16 @@ object InterpreterContextBuilder {
     fun build(
         code: String,
         touchedRefs: List<TouchedRef>,
-        lockedRefs: List<LockedRef>,
+        lockedFieldKinds: List<String>,
+        touchesLockedField: Boolean = false,
         task: String,
         pageUrl: String,
         pageTitle: String,
     ): InterpreterContext = InterpreterContext(
         code = code,
         touchedRefs = touchedRefs,
-        lockedRefs = lockedRefs,
+        lockedFieldKinds = lockedFieldKinds,
+        touchesLockedField = touchesLockedField,
         task = task,
         pageUrl = pageUrl,
         pageTitle = pageTitle,

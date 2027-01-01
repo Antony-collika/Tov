@@ -91,12 +91,8 @@ internal fun WebTools.staleRefMessage(ref: Int): String = webError(
     "ref $ref is stale or not found on the current page. Re-read the page to get fresh references.",
 )
 
-internal fun WebTools.lockedLabel(kind: String): String = when (kind) {
-    "otp" -> "One-time code"
-    "payment" -> "Payment"
-    "identity" -> "Identity document"
-    else -> "Password"
-}
+internal fun WebTools.lockedLabel(kind: String): String =
+    com.example.byokchat.browser.LockedFields.kindLabel(kind)
 
 internal fun WebTools.maskingNote(masked: Int, uninspectableFrames: Int): String =
     buildString {
@@ -111,13 +107,6 @@ internal fun WebTools.maskingNote(masked: Int, uninspectableFrames: Int): String
             )
         }
     }
-
-internal fun WebTools.lockedDescription(kind: String): String = when (kind) {
-    "otp" -> "Locked one-time-code field"
-    "payment" -> "Locked payment field"
-    "identity" -> "Locked identity-document field"
-    else -> "Locked password field"
-}
 
 internal fun WebTools.describeElement(el: DistilledElement): String =
     el.label.takeIf { it.isNotEmpty() } ?: el.role

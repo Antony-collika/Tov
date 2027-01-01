@@ -298,7 +298,9 @@ class LongContentTest {
         val (text, blocks) = SnapshotBuilder.buildWithBlocks(
             "https://example.com", "Login", entries,
         )
-        assertTrue(text.contains("[locked]"))
+        assertTrue(text.contains(SnapshotBuilder.LOGIN_DETAILS_SIGNAL))
+        assertFalse(text.contains("[locked]"))
+        assertFalse(text.contains("ref=1"))
         assertTrue(blocks.isEmpty())
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("!sens"))
         assertTrue(WebDomDistiller.DISTILLER_JS.contains("sens ? null : longText"))

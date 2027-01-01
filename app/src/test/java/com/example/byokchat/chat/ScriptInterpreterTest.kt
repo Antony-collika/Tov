@@ -14,9 +14,7 @@ class ScriptInterpreterTest {
             ResolvedRef(ref = 3, role = "button", label = "Get quote", description = "Shows the daily quote"),
             ResolvedRef(ref = 5, role = "table", label = "Stats", description = "Monthly statistics table"),
         ),
-        lockedRefs = listOf(
-            ResolvedRef(ref = 7, role = "textbox", label = "Password", description = "Password field", locked = true),
-        ),
+        lockedFieldKinds = listOf("password", "payment"),
         task = "Read the daily quote and the stats table",
         pageUrl = "https://example.com/quotes",
         pageTitle = "Daily quotes",
@@ -28,7 +26,12 @@ class ScriptInterpreterTest {
         assertTrue(prompt.contains("document.querySelector"))
         assertTrue(prompt.contains("Get quote"))
         assertTrue(prompt.contains("Stats"))
-        assertTrue(prompt.contains("Password"))
+        assertTrue(
+            prompt.contains(
+                "Locked fields on this page: 2 (Password, Payment)",
+            ),
+        )
+        assertFalse(prompt.contains("[ref=7]"))
         assertTrue(prompt.contains("Read the daily quote and the stats table"))
         assertTrue(prompt.contains("https://example.com/quotes"))
         assertTrue(prompt.contains("Daily quotes"))

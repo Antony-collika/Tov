@@ -1,5 +1,6 @@
 package com.example.byokchat.chat
 
+import com.example.byokchat.browser.LockedFields
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -17,13 +18,13 @@ data class ResolvedRef(
     val role: String,
     val label: String,
     val description: String,
-    val locked: Boolean = false,
 )
 
 data class ScriptCheckInput(
     val code: String,
     val touchedRefs: List<ResolvedRef>,
-    val lockedRefs: List<ResolvedRef>,
+    val lockedFieldKinds: List<String>,
+    val touchesLockedField: Boolean = false,
     val task: String,
     val pageUrl: String,
     val pageTitle: String,
@@ -43,17 +44,17 @@ const val INTERPRETER_SYSTEM_PROMPT =
         "- the page (URL and title only),\n" +
         "- the script the agent wants to run,\n" +
         "- the page elements the script touches, each with a reference number, a role, a label and a short description,\n" +
-        "- the locked elements on the page, which the script must never touch (for example password, one-time-code and payment fields). Their descriptions never contain a value.\n" +
+        "- how many locked fields are on the page and what kinds they are (for example password, one-time-code and payment fields), which the script must never touch. No reference number or value for a locked field is ever given.\n" +
         "\n" +
         "Rules:\n" +
         "- Explain in plain, non-technical language what the script WILL do to the listed elements. Write for someone who does not know programming: no reference numbers, no tool names, no code words, no jargon. For example: \"It will read the quote and the stats table on this page, nothing else. It will not touch the password field.\"\n" +
         "- The reference numbers in the element lists are only there so you can tell the elements apart. Never repeat them in your explanation.\n" +
-        "- Judge whether the script: touches any locked element; reads any secret (a password, a code, a token, a card number); sends anything to a network address; or does anything beyond the stated task.\n" +
+        "- Judge whether the script: touches any locked field; reads any secret (a password, a code, a token, a card number); sends anything to a network address; or does anything beyond the stated task.\n" +
         "- Never ask for, repeat, or invent a password, secret or value. The element descriptions never contain values, and neither must your answer.\n" +
         "- Answer with ONLY a JSON object in exactly this shape, no code fence, no extra text:\n" +
         "{\"explanation\": \"...\", \"clean\": true, \"reason\": null}\n" +
         "- \"explanation\" is one or two short plain-language sentences saying what the script will do.\n" +
-        "- \"clean\" is true only when the script does nothing beyond the stated task and touches no locked element, reads no secret and calls no network address. Otherwise false.\n" +
+        "- \"clean\" is true only when the script does nothing beyond the stated task and touches no locked field, reads no secret and calls no network address. Otherwise false.\n" +
         "- \"reason\" is null when clean is true. When clean is false, \"reason\" is one short plain-language sentence saying what is wrong."
 
 @Serializable
@@ -79,10 +80,8 @@ private fun truncatedCode(code: String): String {
         "\n... (script truncated to $SCRIPT_CODE_MAX_CHARS characters)"
 }
 
-private fun refLine(ref: ResolvedRef): String {
-    val lockedMark = if (ref.locked) " [locked — never touch, no value included]" else ""
-    return "- [ref=${ref.ref}] ${ref.role} \"${ref.label}\" — ${ref.description}$lockedMark"
-}
+private fun refLine(ref: ResolvedRef): String =
+    "- [ref=${ref.ref}] ${ref.role} \"${ref.label}\" — ${ref.description}"
 
 fun interpreterUserPrompt(input: ScriptCheckInput): String {
     val touched = if (input.touchedRefs.isEmpty()) {
@@ -90,11 +89,12 @@ fun interpreterUserPrompt(input: ScriptCheckInput): String {
     } else {
         input.touchedRefs.joinToString("\n") { refLine(it) }
     }
-    val locked = if (input.lockedRefs.isEmpty()) {
-        "None on this page."
-    } else {
-        input.lockedRefs.joinToString("\n") { refLine(it) }
-    }
+    val locked = LockedFields.summary(input.lockedFieldKinds) +
+        if (input.touchesLockedField) {
+            "\nThe code touches a locked field."
+        } else {
+            ""
+        }
     return "Task the user asked the browser agent to do:\n" +
         "<task>" + input.task.trim().take(SCRIPT_TASK_MAX_CHARS) + "</task>\n" +
         "\n" +
@@ -108,7 +108,7 @@ fun interpreterUserPrompt(input: ScriptCheckInput): String {
         "Elements the script touches (from the current page):\n" +
         touched + "\n" +
         "\n" +
-        "Locked elements on this page (the script must not touch these):\n" +
+        "Locked fields on this page (the script must not touch these):\n" +
         locked + "\n" +
         "\n" +
         "Respond with ONLY a JSON object in exactly this shape, no code fence, no extra text: " +

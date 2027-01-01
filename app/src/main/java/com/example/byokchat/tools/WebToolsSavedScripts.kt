@@ -44,15 +44,15 @@ internal suspend fun WebTools.executeCreateScript(
     }
     val input = ScriptCheckInput(
         code = draft.code,
-        touchedRefs = touchedNumbers.mapNotNull { byRef[it] }.map { (ref, el) ->
-            ResolvedRef(ref, el.role, el.label, describeElement(el))
-        },
-        lockedRefs = refs.filter { it.element.isLocked }.map { (ref, el) ->
-            ResolvedRef(
-                ref, "textbox", lockedLabel(el.sensitiveKind ?: "password"),
-                lockedDescription(el.sensitiveKind ?: "password"),
-                locked = true,
-            )
+        touchedRefs = touchedNumbers.mapNotNull { byRef[it] }
+            .filter { !it.element.isLocked }
+            .map { (ref, el) ->
+                ResolvedRef(ref, el.role, el.label, describeElement(el))
+            },
+        lockedFieldKinds = refs.filter { it.element.isLocked }
+            .map { it.element.sensitiveKind ?: "password" },
+        touchesLockedField = touchedNumbers.any {
+            byRef[it]?.element?.isLocked == true
         },
         task = task + "\nSave a script named \"" + draft.name +
             "\" that will run later without approval on " + scopeText +
@@ -293,11 +293,13 @@ internal suspend fun WebTools.executeRunScript(
     val refs = session.currentRefs()
     val byRef = refs.associateBy { it.ref }
     val touched = extractRefNumbers(script.code)
-    val lockedTouched = touched.firstOrNull { byRef[it]?.element?.isLocked == true }
+    val lockedTouched = touched.firstNotNullOfOrNull {
+        byRef[it]?.element?.takeIf { el -> el.isLocked }
+    }
     if (lockedTouched != null) {
         return webError(
-            "Saved script \"${script.name}\" was not run: it touches ref " +
-                "$lockedTouched, a locked password, one-time-code or payment field. " +
+            "Saved script \"${script.name}\" was not run: it touches a " +
+                "locked ${lockedLabel(lockedTouched.sensitiveKind ?: "password").lowercase()} field. " +
                 "Locked fields cannot be read or changed by code.",
         )
     }

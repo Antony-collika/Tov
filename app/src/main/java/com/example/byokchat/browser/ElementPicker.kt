@@ -60,17 +60,16 @@ object ElementPickerText {
         fun base(entry: RefEntry): String =
             entry.element.selector.substringBefore("::tov-nth(")
         val exact = entries.filter { base(it) == selector }
-        if (exact.isNotEmpty()) {
-            return exact.getOrNull(picked.occurrence.coerceAtLeast(0))?.ref
-                ?: exact.first().ref
+        val matched = if (exact.isNotEmpty()) {
+            exact.getOrNull(picked.occurrence.coerceAtLeast(0))
+                ?: exact.first()
+        } else {
+            entries.firstOrNull {
+                base(it).startsWith("$selector > ")
+            } ?: entries
+                .filter { selector.startsWith(base(it) + " > ") }
+                .maxByOrNull { base(it).length }
         }
-        val descendant = entries.firstOrNull {
-            base(it).startsWith("$selector > ")
-        }
-        if (descendant != null) return descendant.ref
-        return entries
-            .filter { selector.startsWith(base(it) + " > ") }
-            .maxByOrNull { base(it).length }
-            ?.ref
+        return matched?.takeIf { !it.element.isLocked }?.ref
     }
 }

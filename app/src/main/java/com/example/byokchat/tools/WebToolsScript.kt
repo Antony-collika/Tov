@@ -44,11 +44,15 @@ internal suspend fun WebTools.executeScript(
     if (stale != null) return staleRefMessage(stale)
     val context = InterpreterContextBuilder.build(
         code = code,
-        touchedRefs = touchedNumbers.mapNotNull { byRef[it] }.map { (ref, el) ->
-            TouchedRef(ref, el.role, el.label, describeElement(el))
-        },
-        lockedRefs = refs.filter { it.element.isLocked }.map { (ref, el) ->
-            LockedRef(ref, el.sensitiveKind ?: "password")
+        touchedRefs = touchedNumbers.mapNotNull { byRef[it] }
+            .filter { !it.element.isLocked }
+            .map { (ref, el) ->
+                TouchedRef(ref, el.role, el.label, describeElement(el))
+            },
+        lockedFieldKinds = refs.filter { it.element.isLocked }
+            .map { it.element.sensitiveKind ?: "password" },
+        touchesLockedField = touchedNumbers.any {
+            byRef[it]?.element?.isLocked == true
         },
         task = task,
         pageUrl = url,
@@ -57,9 +61,8 @@ internal suspend fun WebTools.executeScript(
     val input = ScriptCheckInput(
         code = context.code,
         touchedRefs = context.touchedRefs.map { ResolvedRef(it.ref, it.role, it.label, it.description) },
-        lockedRefs = context.lockedRefs.map {
-            ResolvedRef(it.ref, "textbox", lockedLabel(it.kind), lockedDescription(it.kind), locked = true)
-        },
+        lockedFieldKinds = context.lockedFieldKinds,
+        touchesLockedField = context.touchesLockedField,
         task = context.task,
         pageUrl = context.pageUrl,
         pageTitle = context.pageTitle,

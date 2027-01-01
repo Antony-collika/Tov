@@ -293,6 +293,25 @@ object ScriptApproval {
         }
 }
 
+object LockedFields {
+    fun kindLabel(kind: String?): String = when (kind) {
+        "otp" -> "One-time code"
+        "payment" -> "Payment"
+        "identity" -> "Identity document"
+        else -> "Password"
+    }
+
+    fun summary(kinds: List<String>): String =
+        if (kinds.isEmpty()) {
+            "Locked fields on this page: none."
+        } else {
+            "Locked fields on this page: ${kinds.size} (" +
+                kinds.map { kindLabel(it) }.distinct()
+                    .joinToString(", ") +
+                "). The code must not read or change these."
+        }
+}
+
 object LockedFieldGuard {
     fun snapshotJs(): String =
         JsAssets.fill(

@@ -158,6 +158,7 @@ data class BrowserSnapshot(
     val presentation: BrowserPresentation = BrowserPresentation.DETACHED,
     val includeTabs: Boolean = false,
     val longBlocks: List<SnapshotLongBlock> = emptyList(),
+    val needsLoginDetails: Boolean = false,
 ) {
     val ok: Boolean get() = error == null
 }

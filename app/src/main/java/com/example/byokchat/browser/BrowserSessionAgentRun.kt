@@ -393,6 +393,8 @@ internal class ScanResult(
     val loginFields: List<LoginFieldInfo> = emptyList(),
 ) {
     val allEntries: List<RefEntry> get() = entries + belowEntries
+    val needsLoginDetails: Boolean
+        get() = allEntries.any { it.element.isLocked }
 }
 
 internal class SettleOutcome(
@@ -683,6 +685,7 @@ internal suspend fun BrowserSession.scanCurrentTab(
                 else BrowserEffect.REFUSED,
             presentation = presentation,
             longBlocks = longBlocks,
+            needsLoginDetails = scanned.needsLoginDetails,
         )
     }
     val stateLine = buildString {
@@ -731,6 +734,7 @@ internal suspend fun BrowserSession.scanCurrentTab(
         stateLine = stateLine, note = effectiveNote, tabId = tab.id,
         effect = effect, presentation = presentation,
         longBlocks = longBlocks,
+        needsLoginDetails = scanned.needsLoginDetails,
     )
     updateTabsFlow()
     detectLogin(tab, scanned.allEntries, scanned.url, scanned.loginFields)
@@ -1637,7 +1641,7 @@ suspend fun BrowserSession.handBack(): HandbackState {
             titleBefore = beforeTitle,
             titleAfter = snap?.title ?: "",
             samePage = sameUrl(snap?.url ?: "", beforeUrl),
-            loginDetected = snap?.snapshotText?.contains("[locked]") == true,
+            loginDetected = snap?.needsLoginDetails == true,
             resumedStepIndex = stepCounter,
             summary = "No live agent task is waiting, so there is nothing to hand back.",
         )
@@ -1659,14 +1663,14 @@ suspend fun BrowserSession.handBack(): HandbackState {
             titleBefore = beforeTitle,
             titleAfter = snap.title,
             samePage = sameUrl(snap.url, beforeUrl),
-            loginDetected = snap.snapshotText.contains("[locked]"),
+            loginDetected = snap.needsLoginDetails,
             resumedStepIndex = stepCounter,
             summary = "The browsing task changed while handing back, so " +
                 "the agent was not put back in control.",
         )
     }
     val same = sameUrl(snap.url, beforeUrl)
-    val loginDetected = snap.snapshotText.contains("[locked]")
+    val loginDetected = snap.needsLoginDetails
     val summary = buildString {
         if (same) {
             append("Same page as before")

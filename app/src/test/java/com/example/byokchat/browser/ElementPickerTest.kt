@@ -104,4 +104,25 @@ class ElementPickerTest {
             ),
         )
     }
+
+    @Test
+    fun resolveRefNeverReturnsLockedFieldRef() {
+        val entries = listOf(
+            RefEntry(
+                7,
+                DistilledElement(
+                    selector = "input#pw", role = "textbox",
+                    label = "Password", type = "password",
+                    isPassword = true, isLocked = true,
+                    sensitiveKind = "password",
+                ),
+            ),
+        )
+        assertNull(
+            ElementPickerText.resolveRef(
+                PickedElement(id = "p1", tag = "input", selector = "input#pw"),
+                entries,
+            ),
+        )
+    }
 }

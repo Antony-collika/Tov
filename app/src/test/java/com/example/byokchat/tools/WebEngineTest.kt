@@ -226,7 +226,7 @@ class WebEngineTest {
     }
 
     @Test
-    fun snapshotShowsPasswordAsLockedWithNoValue() {
+    fun snapshotHidesLockedFieldsBehindOneLoginSignal() {
         val refs = RefMap()
         val entries = refs.snapshot(
             listOf(
@@ -245,10 +245,30 @@ class WebEngineTest {
                 ),
             ),
         )
-        val snap = SnapshotBuilder.build("https://example.com", "Login", entries)
-        assertTrue(snap.contains("""- textbox "Password" [ref=1] [locked]"""))
-        assertTrue(snap.contains("""- textbox "One-time code" [ref=2] [locked]"""))
-        assertTrue(snap.contains("""- textbox "Payment" [ref=3] [locked]"""))
+        val snap = SnapshotBuilder.build(
+            "https://example.com", "Login", entries,
+            belowEntries = listOf(
+                RefEntry(
+                    4,
+                    el(
+                        "i", role = "textbox", label = "Document",
+                        type = "text", isLocked = true,
+                        sensitiveKind = "identity", valuePresent = true,
+                    ).copy(compact = true, inView = false),
+                ),
+            ),
+        )
+        assertTrue(snap.contains(SnapshotBuilder.LOGIN_DETAILS_SIGNAL))
+        assertEquals(
+            1,
+            snap.split(SnapshotBuilder.LOGIN_DETAILS_SIGNAL).size - 1,
+        )
+        assertFalse(snap.contains("[locked]"))
+        assertFalse(snap.contains("ref=1"))
+        assertFalse(snap.contains("ref=2"))
+        assertFalse(snap.contains("ref=3"))
+        assertFalse(snap.contains("ref=4"))
+        assertFalse(snap.contains("textbox"))
         assertFalse(snap.contains("hunter2"))
         assertFalse(snap.contains("valuePresent"))
     }
@@ -372,28 +392,32 @@ class WebEngineTest {
     }
 
     @Test
-    fun interpreterContextExcludesFullMapAndIncludesLockedRefs() {
+    fun interpreterContextExcludesFullMapAndLockedRefs() {
         val fullMap = (1..50).map { RefEntry(it, el("e$it", label = "Element $it")) }
         val touched = listOf(
             TouchedRef(3, "text", "Quote of the day", "The main quote on the page"),
         )
-        val locked = listOf(LockedRef(7, "password"))
+        val locked = listOf("password", "otp")
         val ctx = InterpreterContextBuilder.build(
             code = "document.querySelector('.quote').textContent",
             touchedRefs = touched,
-            lockedRefs = locked,
+            lockedFieldKinds = locked,
             task = "Read the quote of the day",
             pageUrl = "https://example.com/quotes",
             pageTitle = "Quotes",
         )
         val rendered = ctx.render()
         assertTrue(rendered.contains("[ref=3]"))
-        assertTrue(rendered.contains("[ref=7]"))
-        assertTrue(rendered.contains("Locked fields on this page"))
+        assertFalse(rendered.contains("[ref=7]"))
+        assertTrue(
+            rendered.contains(
+                "Locked fields on this page: 2 (Password, One-time code)",
+            ),
+        )
         assertTrue(rendered.contains("Read the quote of the day"))
         assertTrue(rendered.contains("https://example.com/quotes"))
         for (entry in fullMap) {
-            if (entry.ref != 3 && entry.ref != 7) {
+            if (entry.ref != 3) {
                 assertFalse("full map leaked ref ${entry.ref}", rendered.contains("Element ${entry.ref}"))
             }
         }
@@ -687,7 +711,9 @@ class WebEngineTest {
                 value = "secret",
             ),
         )
+        assertEquals(SnapshotBuilder.LOGIN_DETAILS_SIGNAL, locked)
         assertFalse(locked.contains("secret"))
+        assertFalse(locked.contains("ref=10"))
     }
 
     @Test
