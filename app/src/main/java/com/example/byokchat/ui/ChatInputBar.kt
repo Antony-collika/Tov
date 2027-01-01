@@ -18,14 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import com.example.byokchat.ui.theme.TovShapes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,7 +45,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalContext
 import com.example.byokchat.chat.PendingTextFile
@@ -66,7 +65,8 @@ internal fun InputBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onPickGallery: () -> Unit,
-    onPickCamera: () -> Unit,
+    subAgents: List<GroupMember>,
+    onOpenMembers: () -> Unit,
     textFiles: List<PendingTextFile>,
     onRemoveTextFile: (PendingTextFile) -> Unit,
     onPickTextFile: () -> Unit,
@@ -78,6 +78,8 @@ internal fun InputBar(
 ) {
     val context = LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
+    var attachSubAgents by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     Surface(
         color = if (hasArtBackground) Color.Transparent else MaterialTheme.colorScheme.surface,
@@ -163,11 +165,58 @@ internal fun InputBar(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box {
-                            IconButton(onClick = { attachMenu = true }) { Icon(Icons.Default.Add, contentDescription = "Attach image") }
-                            DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
-                                DropdownMenuItem(text = { Text("Choose from gallery") }, onClick = { attachMenu = false; onPickGallery() })
-                                DropdownMenuItem(text = { Text("Take photo") }, onClick = { attachMenu = false; onPickCamera() })
-                                DropdownMenuItem(text = { Text("Add text file") }, onClick = { attachMenu = false; onPickTextFile() })
+                            IconButton(onClick = { attachMenu = true; attachSubAgents = false }) {
+                                TovLineIconView(
+                                    TovLineIcon.Plus,
+                                    "Add photo, attach file or open Sub-agents",
+                                    MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (attachMenu) {
+                                TovMenuPopup(
+                                    alignment = Alignment.BottomStart,
+                                    offset = IntOffset(0, with(density) { (-56).dp.roundToPx() }),
+                                    onDismiss = { attachMenu = false; attachSubAgents = false },
+                                ) {
+                                    if (!attachSubAgents) {
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Photo,
+                                            label = "Add photo",
+                                            onClick = { attachMenu = false; onPickGallery() },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Clip,
+                                            label = "Attach file",
+                                            onClick = { attachMenu = false; onPickTextFile() },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.People,
+                                            label = "Sub-agents",
+                                            description = "Talk to a member directly",
+                                            showChevron = true,
+                                            onClick = { attachSubAgents = true },
+                                        )
+                                    } else {
+                                        TovMenuHeader("SUB-AGENTS") { attachSubAgents = false }
+                                        TovMenuRow(
+                                            icon = TovLineIcon.People,
+                                            label = "Members",
+                                            onClick = {
+                                                attachMenu = false
+                                                attachSubAgents = false
+                                                onOpenMembers()
+                                            },
+                                        )
+                                        TovMenuDivider()
+                                        if (subAgents.isEmpty()) {
+                                            TovMenuEmptyRow("No sub-agents")
+                                        } else {
+                                            subAgents.forEach { agent ->
+                                                TovMenuAgentRow(agent.name, agent.role)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {

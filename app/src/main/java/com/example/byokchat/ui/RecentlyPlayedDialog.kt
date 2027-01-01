@@ -26,7 +26,7 @@ fun RecentlyPlayedDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Recently played") },
+        title = { Text("Media played") },
         text = {
             if (tracks.isEmpty()) {
                 Text("Nothing has been played yet in this conversation.")

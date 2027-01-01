@@ -263,7 +263,7 @@ internal fun AssistantMessage(
     pillWaitingForName: String? = null,
     fileCards: List<String> = emptyList(),
     senderMember: GroupMember? = null,
-    onAvatarClick: (() -> Unit)? = null,
+    onSenderNameClick: (() -> Unit)? = null,
     errorDismissed: Boolean = false,
     onDismissError: (() -> Unit)? = null,
     showActions: Boolean,
@@ -325,9 +325,6 @@ internal fun AssistantMessage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (senderMember != null) {
-                        MemberAvatar(senderMember, size = 32.dp, onClick = onAvatarClick)
-                    }
-                    if (senderMember != null) {
                         Text(
                             senderMember.name,
                             fontSize = 15.sp,
@@ -336,7 +333,7 @@ internal fun AssistantMessage(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
-                                .then(if (onAvatarClick != null) Modifier.clickable(onClick = onAvatarClick) else Modifier),
+                                .then(if (onSenderNameClick != null) Modifier.clickable(onClick = onSenderNameClick) else Modifier),
                         )
                     } else {
                         Spacer(Modifier.weight(1f))

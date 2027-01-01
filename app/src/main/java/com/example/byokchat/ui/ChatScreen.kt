@@ -2,7 +2,6 @@ package com.example.byokchat.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -16,6 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
@@ -27,16 +29,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -53,7 +49,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -73,8 +68,6 @@ import com.example.byokchat.tools.MediaTools
 import com.example.byokchat.ui.theme.TovShapes
 import com.example.byokchat.util.TextUtil
 import kotlinx.coroutines.launch
-import java.io.File
-import java.util.UUID
 import kotlin.math.roundToInt
 
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int, val onCancel: () -> Unit = {})
@@ -97,7 +90,6 @@ fun ChatScreen(
     onOnboarding: () -> Unit,
     onOpenProvider: (String?) -> Unit,
     onNewChat: () -> Unit,
-    onOpenInspector: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenSubConversation: (agentId: String) -> Unit,
@@ -194,6 +186,7 @@ fun ChatScreen(
         if (showMemory) memoryStats = vm.computeTokenStats()
     }
     var showMenu by remember { mutableStateOf(false) }
+    var showContextEngine by remember { mutableStateOf(false) }
     var showRecentlyPlayed by remember { mutableStateOf(false) }
     var recentlyPlayedTracks by remember { mutableStateOf<List<PlayedTrack>>(emptyList()) }
     LaunchedEffect(showRecentlyPlayed, conversationId) {
@@ -201,7 +194,7 @@ fun ChatScreen(
             try {
                 container.recentlyPlayed.load(conversationId)
             } catch (e: Exception) {
-                snackbar.showSnackbar("Could not load Recently played.")
+                snackbar.showSnackbar("Could not load Media played.")
             }
             recentlyPlayedTracks = container.recentlyPlayed.list(conversationId)
         }
@@ -224,24 +217,6 @@ fun ChatScreen(
     val textFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.addTextFile(uri)
     }
-    var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val u = cameraUri
-        if (ok && u != null) vm.addImages(listOf(u))
-        cameraUri = null
-    }
-    fun launchCamera() {
-        try {
-            val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-            val file = File(dir, "${UUID.randomUUID()}.jpg")
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            cameraUri = uri
-            cameraLauncher.launch(uri)
-        } catch (e: Exception) {
-            Toast.makeText(context, "Couldn't open the camera.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
     }
     fun askNotificationPermissionOnce() {
@@ -437,7 +412,8 @@ fun ChatScreen(
                 },
                 onStop = vm::stop,
                 onPickGallery = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                onPickCamera = { launchCamera() },
+                subAgents = members.filter { it.isAgent },
+                onOpenMembers = onOpenMembers,
                 textFiles = vm.pendingTextFiles,
                 onRemoveTextFile = vm::removePendingTextFile,
                 onPickTextFile = { textFileLauncher.launch("*/*") },
@@ -497,25 +473,105 @@ fun ChatScreen(
                         Text(displayTitle(conv?.title ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     navigationIcon = {
-                        IconButton(onClick = onOpenDrawer) { Icon(Icons.Default.Menu, contentDescription = "Conversations") }
+                        IconButton(onClick = onOpenDrawer) {
+                            TovLineIconView(
+                                TovLineIcon.Menu,
+                                "Conversations",
+                                MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     },
                     actions = {
-                        IconButton(onClick = onOpenMembers) { Icon(Icons.Default.Group, contentDescription = "Members") }
-                        IconButton(onClick = onOpenBrowser) { BrowserGlobeIcon() }
-                        IconButton(onClick = onOpenRequestPanel) { Icon(Icons.Default.Tune, contentDescription = "Request panel") }
-                        IconButton(onClick = onNewChat) { Icon(Icons.Default.Add, contentDescription = "New chat") }
+                        IconButton(onClick = onNewChat) {
+                            TovLineIconView(
+                                TovLineIcon.Pencil,
+                                "New chat",
+                                MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                         Box {
-                            IconButton(onClick = { showMenu = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "More")
+                            IconButton(onClick = { showMenu = true; showContextEngine = false }) {
+                                TovLineIconView(
+                                    TovLineIcon.More,
+                                    "More",
+                                    MaterialTheme.colorScheme.onSurface,
+                                )
                             }
-                            DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                                DropdownMenuItem(text = { Text("Search") }, onClick = { showMenu = false; searchOpen = true })
-                                DropdownMenuItem(text = { Text("Recently played") }, onClick = { showMenu = false; showRecentlyPlayed = true })
-                                DropdownMenuItem(text = { Text("Members") }, onClick = { showMenu = false; onOpenMembers() })
-                                DropdownMenuItem(text = { Text("Context window") }, onClick = { showMenu = false; showMemory = true })
-                                DropdownMenuItem(text = { Text("Preview request") }, onClick = { showMenu = false; onOpenInspector() })
-                                DropdownMenuItem(text = { Text("Log") }, onClick = { showMenu = false; onOpenRequestLog() })
-                                DropdownMenuItem(text = { Text("Settings") }, onClick = { showMenu = false; onOpenSettings() })
+                            if (showMenu) {
+                                TovMenuPopup(
+                                    alignment = Alignment.TopEnd,
+                                    offset = IntOffset(0, with(density) { 52.dp.roundToPx() }),
+                                    onDismiss = { showMenu = false; showContextEngine = false },
+                                ) {
+                                    if (!showContextEngine) {
+                                        TovMenuRow(
+                                            icon = TovLineIcon.History,
+                                            label = "History",
+                                            onClick = {
+                                                showMenu = false
+                                                onOpenMessages()
+                                            },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Layers,
+                                            label = "Context Engine",
+                                            showChevron = true,
+                                            onClick = { showContextEngine = true },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Play,
+                                            label = "Media played",
+                                            onClick = {
+                                                showMenu = false
+                                                showRecentlyPlayed = true
+                                            },
+                                        )
+                                        TovMenuDivider()
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Gear,
+                                            label = "Settings",
+                                            onClick = {
+                                                showMenu = false
+                                                onOpenSettings()
+                                            },
+                                        )
+                                    } else {
+                                        TovMenuHeader("CONTEXT ENGINE") { showContextEngine = false }
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Doc,
+                                            label = "RCP",
+                                            description = "Rules, context & prompt",
+                                            iconInCircle = false,
+                                            onClick = {
+                                                showMenu = false
+                                                showContextEngine = false
+                                                onOpenRequestPanel()
+                                            },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.Window,
+                                            label = "Context window",
+                                            description = "What the model sees now",
+                                            iconInCircle = false,
+                                            onClick = {
+                                                showMenu = false
+                                                showContextEngine = false
+                                                showMemory = true
+                                            },
+                                        )
+                                        TovMenuRow(
+                                            icon = TovLineIcon.List,
+                                            label = "Log",
+                                            description = "Tool calls & results",
+                                            iconInCircle = false,
+                                            onClick = {
+                                                showMenu = false
+                                                showContextEngine = false
+                                                onOpenRequestLog()
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -638,7 +694,7 @@ fun ChatScreen(
                     }
                 }
             }
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 EmptyStateBlock(
                     visible = visible.isEmpty() && messagesLoaded,
                     hasTopArt = topArt != null,
@@ -691,7 +747,7 @@ fun ChatScreen(
                             val help = if (m.status == "error") apiErrorHelp(m.error, provider) else null
                             run {
                                 val senderMember = m.sender?.let { subAgentMember(it) } ?: mainMember
-                                val avatarClick = m.sender?.let { sid ->
+                                val senderNameClick = m.sender?.let { sid ->
                                     { onOpenSubConversation(sid) }
                                 } ?: { onOpenMainConversation() }
                                 AssistantMessage(
@@ -705,7 +761,7 @@ fun ChatScreen(
                                     .firstOrNull()?.sender?.let { waitingDeliveries[it] },
                                 fileCards = fileCardsByMessageId[m.id].orEmpty(),
                                 senderMember = senderMember,
-                                onAvatarClick = avatarClick,
+                                onSenderNameClick = senderNameClick,
                                 errorDismissed = m.id in dismissedErrorIds,
                                 onDismissError = { vm.dismissError(m.id) },
                                 showActions = m.id == lastAnswerId,
@@ -731,10 +787,76 @@ fun ChatScreen(
                 if (showScrollDown) {
                     SmallFloatingActionButton(
                         onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                            .padding(end = 84.dp, bottom = 12.dp),
                     ) {
                         Icon(Icons.Default.ArrowDownward, contentDescription = "Scroll to latest")
                     }
+                }
+                run {
+                    val browserTaskActive by container.browserSession.taskActive.collectAsState()
+                    val browserOwnership by container.browserSession.ownership.collectAsState()
+                    val browserWaitingForUser by container.browserSession.waitingForUser.collectAsState()
+                    val agentWorkingWeb = browserGlobeState(
+                        taskActive = browserTaskActive,
+                        ownership = browserOwnership,
+                        waiting = browserWaitingForUser != null,
+                        lastFinishedAt = null,
+                        now = 0L,
+                    ) == BrowserGlobeState.BROWSING
+                    val fabSizePx = with(density) { 58.dp.toPx() }
+                    val marginPx = with(density) { 14.dp.toPx() }
+                    val maxXPx = (with(density) { maxWidth.toPx() } - fabSizePx - marginPx)
+                        .coerceAtLeast(marginPx)
+                    val maxYPx = (with(density) { maxHeight.toPx() } - fabSizePx - marginPx)
+                        .coerceAtLeast(marginPx)
+                    var fabOffset by remember { mutableStateOf<Offset?>(null) }
+                    var fabDragDistance by remember { mutableFloatStateOf(0f) }
+                    val currentFabOffset = fabOffset?.let {
+                        Offset(it.x.coerceIn(marginPx, maxXPx), it.y.coerceIn(marginPx, maxYPx))
+                    } ?: Offset(maxXPx, maxYPx)
+                    BrowserChatFab(
+                        agentWorkingWeb = agentWorkingWeb,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    currentFabOffset.x.roundToInt(),
+                                    currentFabOffset.y.roundToInt(),
+                                )
+                            }
+                            .pointerInput(maxXPx, maxYPx) {
+                                detectDragGestures(
+                                    onDragStart = { fabDragDistance = 0f },
+                                    onDragEnd = {
+                                        if (fabDragDistance < 12f) {
+                                            onOpenBrowser()
+                                        } else {
+                                            val endOffset = fabOffset ?: currentFabOffset
+                                            val snappedX = if (
+                                                endOffset.x + fabSizePx / 2f <
+                                                (maxXPx + fabSizePx) / 2f
+                                            ) {
+                                                marginPx
+                                            } else {
+                                                maxXPx
+                                            }
+                                            fabOffset = Offset(snappedX, endOffset.y)
+                                        }
+                                    },
+                                    onDragCancel = { fabDragDistance = 0f },
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    fabDragDistance += dragAmount.getDistance()
+                                    val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
+                                    fabOffset = Offset(
+                                        (baseOffset.x + dragAmount.x)
+                                            .coerceIn(marginPx, maxXPx),
+                                        (baseOffset.y + dragAmount.y)
+                                            .coerceIn(marginPx, maxYPx),
+                                    )
+                                }
+                            },
+                    )
                 }
             }
         }

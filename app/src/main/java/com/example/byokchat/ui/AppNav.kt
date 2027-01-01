@@ -134,7 +134,6 @@ fun AppNav() {
                         },
                         onOnboarding = { nav.navigate("onboarding") },
                         onProvider = { pid -> nav.navigate(if (pid == null) "providers" else "provider?id=$pid") },
-                        onInspector = { nav.navigate("inspector/$id") },
                         onRequestLog = { nav.navigate("request-log?id=$id") },
                         onOpenMessages = { nav.navigate("messages/$id") },
                         onOpenMembers = { nav.navigate("members/$id") },
