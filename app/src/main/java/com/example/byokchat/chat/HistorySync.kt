@@ -60,7 +60,7 @@ internal fun externalGhostAddition(rows: List<MessageEntity>, parsed: ParsedHist
     return parsed.messages.any { it.ghost && byId[it.id]?.ghost != true }
 }
 
-internal fun historyEditBlocked(editingEnabled: Boolean, historyChanged: Boolean): Boolean =
+internal fun externalEditOverwrittenWhenEditOff(editingEnabled: Boolean, historyChanged: Boolean): Boolean =
     historyChanged && !editingEnabled
 
 class HistorySync(
@@ -94,8 +94,7 @@ class HistorySync(
         data class ExternalEditDiscarded(
             val metaOverwritten: Boolean = false,
         ) : SyncResult
-        data class BlockedEditOff(
-            val historyHash: String,
+        data class EditOffOverwritten(
             val metaOverwritten: Boolean = false,
             val historyDiscarded: Boolean = false,
         ) : SyncResult
@@ -106,6 +105,11 @@ class HistorySync(
     private fun metaHashKey(conversationId: String) = "meta-hash:$conversationId"
     private fun metaNoticeKey(conversationId: String) = "meta-notice:$conversationId"
     private fun historyNoticeKey(conversationId: String) = "history-notice:$conversationId"
+    private fun editOffNoticeKey(conversationId: String) = "edit-off-notice:$conversationId"
+
+    fun clearEditOffNotice(conversationId: String) {
+        prefs.edit().remove(editOffNoticeKey(conversationId)).apply()
+    }
     private fun skippedKey(conversationId: String) = "skipped:$conversationId"
 
     private fun hashOf(text: String): String =
@@ -236,8 +240,22 @@ class HistorySync(
                 return SyncResult.ExternalEditDiscarded(metaOverwritten)
             }
         }
-        if (historyEditBlocked(historyEditingEnabled(), currentHash != storedHash(conversationId))) {
-            return SyncResult.BlockedEditOff(currentHash, metaOverwritten, historyDiscarded)
+        if (!historyEditingEnabled() && currentHash == storedHash(conversationId) &&
+            prefs.getBoolean(editOffNoticeKey(conversationId), false)
+        ) {
+            return SyncResult.EditOffOverwritten(metaOverwritten, historyDiscarded)
+        }
+        if (externalEditOverwrittenWhenEditOff(historyEditingEnabled(), currentHash != storedHash(conversationId))) {
+            val overwriteError = overwriteHistoryFromDbLocked(conversationId)
+            if (overwriteError != null) {
+                return SyncResult.Failed(
+                    "Edit history is off, but history.md could not be overwritten from the app: $overwriteError",
+                    metaOverwritten,
+                    historyDiscarded,
+                )
+            }
+            prefs.edit().putBoolean(editOffNoticeKey(conversationId), true).apply()
+            return SyncResult.EditOffOverwritten(metaOverwritten, historyDiscarded)
         }
         if (currentHash == storedHash(conversationId)) {
             return when {
@@ -536,18 +554,17 @@ class HistorySync(
 
     suspend fun export(conversationId: String): Boolean = writeMutex.withLock { exportLocked(conversationId) }
 
-    private suspend fun exportLocked(conversationId: String): Boolean {
+    private suspend fun overwriteHistoryFromDbLocked(conversationId: String): String? {
         return runCatching {
-            val conv = db.conversations().get(conversationId) ?: return false
-            val metaEdited = metaEditedBeforeOverwrite(conversationId, HistoryExporter.metaPath(conv))
-            val historyEdited = historyEditedBeforeOverwrite(conversationId, HistoryExporter.historyPath(conv))
+            val conv = db.conversations().get(conversationId)
+                ?: throw IllegalStateException("conversation no longer exists")
             val rows = db.messages().getAll(conversationId)
             val (md, meta) = withContext(Dispatchers.IO) {
                 HistoryExporter.renderHistory(conv, rows) to HistoryExporter.renderMeta(conv, rows)
             }
             withContext(Dispatchers.IO) {
-                fs.writeSessionText(HistoryExporter.historyPath(conv), md)
                 fs.writeSessionText(HistoryExporter.metaPath(conv), meta)
+                fs.writeSessionText(HistoryExporter.historyPath(conv), md)
                 val back = fs.readSessionText(HistoryExporter.historyPath(conv))
                 if (hashOf(back) != hashOf(md)) {
                     throw IllegalStateException("history.md verification failed after writing.")
@@ -556,6 +573,16 @@ class HistorySync(
             storeHash(conversationId, hashOf(md))
             storeMetaTextHash(conversationId, meta)
             storeSyncedIds(conversationId, HistoryExporter.exportedMessageIds(rows))
+            null
+        }.getOrElse { it.message ?: it.javaClass.simpleName }
+    }
+
+    private suspend fun exportLocked(conversationId: String): Boolean {
+        return runCatching {
+            val conv = db.conversations().get(conversationId) ?: return false
+            val metaEdited = metaEditedBeforeOverwrite(conversationId, HistoryExporter.metaPath(conv))
+            val historyEdited = historyEditedBeforeOverwrite(conversationId, HistoryExporter.historyPath(conv))
+            if (overwriteHistoryFromDbLocked(conversationId) != null) return false
             if (metaEdited) markMetaNotice(conversationId)
             if (historyEdited) markHistoryNotice(conversationId)
             true
@@ -567,7 +594,8 @@ class HistorySync(
 
     private suspend fun appendTurnLocked(conversationId: String, turnNo: Int): Boolean {
         return runCatching {
-            val conv = db.conversations().get(conversationId) ?: return false
+            val conv = db.conversations().get(conversationId)
+                ?: throw IllegalStateException("conversation no longer exists")
             val rows = db.messages().getAll(conversationId)
             val stored = storedHash(conversationId) ?: return false
             val baseIds = storedSyncedIds(conversationId) ?: return false
@@ -625,7 +653,8 @@ class HistorySync(
 
     private suspend fun forkHistoryLocked(conversationId: String, turnId: String): Boolean {
         return runCatching {
-            val conv = db.conversations().get(conversationId) ?: return false
+            val conv = db.conversations().get(conversationId)
+                ?: throw IllegalStateException("conversation no longer exists")
             val rows = db.messages().getAll(conversationId)
             val turnNo = rows.firstOrNull { it.turnId == turnId && it.role == "user" }?.turnNo ?: return false
             val currentMd = runCatching {

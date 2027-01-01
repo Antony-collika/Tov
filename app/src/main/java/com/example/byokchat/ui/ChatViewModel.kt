@@ -315,13 +315,12 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     var historyEditNotice by mutableStateOf<String?>(null)
         private set
 
-    var historyEditBlocked by mutableStateOf(false)
+    var historyEditOffDialog by mutableStateOf(false)
         private set
 
-    private var dismissedBlockedHistoryHash: String? = null
-
-    fun dismissHistoryEditBlocked() {
-        historyEditBlocked = false
+    fun dismissHistoryEditOffDialog() {
+        historyEditOffDialog = false
+        app.historySync?.clearEditOffNotice(conversationId)
     }
 
     private fun historyEditingEnabled(): Boolean =
@@ -356,17 +355,14 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
                     }
                     _events.emit(ChatEvent.Error("Could not sync history.md: ${r.error}"))
                 }
-                is HistorySync.SyncResult.BlockedEditOff -> {
+                is HistorySync.SyncResult.EditOffOverwritten -> {
                     if (r.metaOverwritten) {
                         _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
                     }
                     if (r.historyDiscarded) {
                         _events.emit(ChatEvent.Error("Your earlier edit to history.md had no effect — the file was overwritten."))
                     }
-                    if (r.historyHash != dismissedBlockedHistoryHash) {
-                        dismissedBlockedHistoryHash = r.historyHash
-                        historyEditBlocked = true
-                    }
+                    historyEditOffDialog = true
                 }
                 is HistorySync.SyncResult.Imported -> {
                     if (r.metaOverwritten) {

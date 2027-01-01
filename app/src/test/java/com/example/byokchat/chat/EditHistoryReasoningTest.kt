@@ -196,10 +196,10 @@ class EditHistoryReasoningTest {
     }
 
     @Test
-    fun externalHistoryEditGateAndGhostAddition() {
-        assertTrue(historyEditBlocked(editingEnabled = false, historyChanged = true))
-        assertFalse(historyEditBlocked(editingEnabled = false, historyChanged = false))
-        assertFalse(historyEditBlocked(editingEnabled = true, historyChanged = true))
+    fun externalHistoryEditOverwriteAndGhostAddition() {
+        assertTrue(externalEditOverwrittenWhenEditOff(editingEnabled = false, historyChanged = true))
+        assertFalse(externalEditOverwrittenWhenEditOff(editingEnabled = false, historyChanged = false))
+        assertFalse(externalEditOverwrittenWhenEditOff(editingEnabled = true, historyChanged = true))
 
         val existing = rows(1..1, epoch = 0).filter { it.role != "tool" && it.text.isNotBlank() }
         fun parsed(messages: List<ParsedHistoryMessage>) =

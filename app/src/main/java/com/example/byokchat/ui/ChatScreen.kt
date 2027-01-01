@@ -798,24 +798,24 @@ fun ChatScreen(
         Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
         vm.dismissHistoryEditNotice()
     }
-    if (vm.historyEditBlocked) {
+    if (vm.historyEditOffDialog) {
         AlertDialog(
-            onDismissRequest = { vm.dismissHistoryEditBlocked() },
+            onDismissRequest = { vm.dismissHistoryEditOffDialog() },
             title = { Text("History editing is off") },
             text = {
                 Text(
-                    "Your edit to history.md was not applied. " +
-                        "Turn on Edit history in RCP History, then return to this chat to sync it."
+                    "Your edit to history.md was overwritten because Edit history is off. " +
+                        "To edit history, turn on Edit history in RCP History first, then edit the file."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.dismissHistoryEditBlocked()
+                    vm.dismissHistoryEditOffDialog()
                     onOpenHistoryEdit()
                 }) { Text("Open History") }
             },
             dismissButton = {
-                TextButton(onClick = { vm.dismissHistoryEditBlocked() }) { Text("Close") }
+                TextButton(onClick = { vm.dismissHistoryEditOffDialog() }) { Text("Close") }
             },
         )
     }
