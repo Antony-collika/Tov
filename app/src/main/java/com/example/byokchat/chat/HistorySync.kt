@@ -55,10 +55,19 @@ internal fun isSemanticHistoryEdit(
     return false
 }
 
+internal fun externalGhostAddition(rows: List<MessageEntity>, parsed: ParsedHistory): Boolean {
+    val byId = rows.associateBy { it.id }
+    return parsed.messages.any { it.ghost && byId[it.id]?.ghost != true }
+}
+
+internal fun historyEditBlocked(editingEnabled: Boolean, historyChanged: Boolean): Boolean =
+    historyChanged && !editingEnabled
+
 class HistorySync(
     context: Context,
     private val db: AppDatabase,
     private val fs: WorkspaceFs,
+    private val historyEditingEnabled: () -> Boolean = { true },
 ) {
     private val prefs = context.applicationContext.getSharedPreferences("history_sync", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
@@ -69,14 +78,34 @@ class HistorySync(
 
     sealed interface SyncResult {
         data object UpToDate : SyncResult
-        data class Imported(val changed: Int, val deleted: Int) : SyncResult
+        data class Imported(
+            val changed: Int,
+            val deleted: Int,
+            val metaOverwritten: Boolean = false,
+            val historyDiscarded: Boolean = false,
+        ) : SyncResult
         data object SkippedWhileGenerating : SyncResult
         data object NoSessionFile : SyncResult
-        data class Failed(val error: String) : SyncResult
-        data object ExternalEditDiscarded : SyncResult
+        data class Failed(
+            val error: String,
+            val metaOverwritten: Boolean = false,
+            val historyDiscarded: Boolean = false,
+        ) : SyncResult
+        data class ExternalEditDiscarded(
+            val metaOverwritten: Boolean = false,
+        ) : SyncResult
+        data class BlockedEditOff(
+            val historyHash: String,
+            val metaOverwritten: Boolean = false,
+            val historyDiscarded: Boolean = false,
+        ) : SyncResult
+        data object MetaEditOverwritten : SyncResult
     }
 
     private fun hashKey(conversationId: String) = "hash:$conversationId"
+    private fun metaHashKey(conversationId: String) = "meta-hash:$conversationId"
+    private fun metaNoticeKey(conversationId: String) = "meta-notice:$conversationId"
+    private fun historyNoticeKey(conversationId: String) = "history-notice:$conversationId"
     private fun skippedKey(conversationId: String) = "skipped:$conversationId"
 
     private fun hashOf(text: String): String =
@@ -87,6 +116,72 @@ class HistorySync(
 
     private fun storeHash(conversationId: String, hash: String) {
         prefs.edit().putString(hashKey(conversationId), hash).apply()
+    }
+
+    private fun storedMetaHash(conversationId: String): String? =
+        prefs.getString(metaHashKey(conversationId), null)
+
+    private fun storeMetaHash(conversationId: String, hash: String) {
+        prefs.edit().putString(metaHashKey(conversationId), hash).apply()
+    }
+
+    private fun storeMetaTextHash(conversationId: String, meta: String) {
+        storeMetaHash(conversationId, hashOf(meta))
+    }
+
+    private fun markMetaNotice(conversationId: String) {
+        prefs.edit().putBoolean(metaNoticeKey(conversationId), true).apply()
+    }
+
+    private fun consumeMetaNotice(conversationId: String): Boolean {
+        val pending = prefs.getBoolean(metaNoticeKey(conversationId), false)
+        if (pending) prefs.edit().remove(metaNoticeKey(conversationId)).apply()
+        return pending
+    }
+
+    private fun markHistoryNotice(conversationId: String) {
+        prefs.edit().putBoolean(historyNoticeKey(conversationId), true).apply()
+    }
+
+    private fun consumeHistoryNotice(conversationId: String): Boolean {
+        val pending = prefs.getBoolean(historyNoticeKey(conversationId), false)
+        if (pending) prefs.edit().remove(historyNoticeKey(conversationId)).apply()
+        return pending
+    }
+
+    private suspend fun overwriteEditedMeta(conversationId: String): Boolean {
+        val conv = db.conversations().get(conversationId) ?: return false
+        val metaPath = HistoryExporter.metaPath(conv)
+        val current = runCatching {
+            withContext(Dispatchers.IO) { fs.readSessionText(metaPath) }
+        }.getOrNull()
+        val stored = storedMetaHash(conversationId)
+        if (current != null && stored != null && hashOf(current) == stored) return false
+        val rows = db.messages().getAll(conversationId)
+        val rendered = withContext(Dispatchers.IO) { HistoryExporter.renderMeta(conv, rows) }
+        if (current == rendered) {
+            storeMetaTextHash(conversationId, rendered)
+            return false
+        }
+        withContext(Dispatchers.IO) { fs.writeSessionText(metaPath, rendered) }
+        storeMetaTextHash(conversationId, rendered)
+        return true
+    }
+
+    private suspend fun metaEditedBeforeOverwrite(conversationId: String, metaPath: String): Boolean {
+        val stored = storedMetaHash(conversationId) ?: return false
+        val current = runCatching {
+            withContext(Dispatchers.IO) { fs.readSessionText(metaPath) }
+        }.getOrNull() ?: return true
+        return hashOf(current) != stored
+    }
+
+    private suspend fun historyEditedBeforeOverwrite(conversationId: String, mdPath: String): Boolean {
+        val stored = storedHash(conversationId) ?: return false
+        val current = runCatching {
+            withContext(Dispatchers.IO) { fs.readSessionText(mdPath) }
+        }.getOrNull() ?: return false
+        return hashOf(current) != stored
     }
 
     private fun syncedIdsKey(conversationId: String) = "ids:$conversationId"
@@ -100,7 +195,10 @@ class HistorySync(
         prefs.edit().putString(syncedIdsKey(conversationId), json.encodeToString(ids.toList())).apply()
     }
 
-    suspend fun syncOnOpen(conversationId: String, isGenerating: () -> Boolean): SyncResult {
+    suspend fun syncOnOpen(conversationId: String, isGenerating: () -> Boolean): SyncResult =
+        writeMutex.withLock { syncOnOpenLocked(conversationId, isGenerating) }
+
+    private suspend fun syncOnOpenLocked(conversationId: String, isGenerating: () -> Boolean): SyncResult {
         val conv = db.conversations().get(conversationId) ?: return SyncResult.UpToDate
         val mdPath = HistoryExporter.historyPath(conv)
         val metaPath = HistoryExporter.metaPath(conv)
@@ -119,41 +217,75 @@ class HistorySync(
                 return SyncResult.NoSessionFile
             }
         val currentHash = hashOf(mdText)
+        val pendingMetaNotice = consumeMetaNotice(conversationId)
+        val historyDiscarded = consumeHistoryNotice(conversationId)
+        val metaOverwritten = try {
+            val overwrittenNow = overwriteEditedMeta(conversationId)
+            pendingMetaNotice || overwrittenNow
+        } catch (e: Exception) {
+            return SyncResult.Failed(
+                "history.meta.json cannot be edited. It could not be overwritten: ${e.message ?: e.javaClass.simpleName}",
+                pendingMetaNotice,
+                historyDiscarded,
+            )
+        }
 
         if (prefs.contains(skippedKey(conversationId))) {
             prefs.edit().remove(skippedKey(conversationId)).apply()
             if (currentHash == storedHash(conversationId)) {
-                return SyncResult.ExternalEditDiscarded
+                return SyncResult.ExternalEditDiscarded(metaOverwritten)
             }
         }
-        if (currentHash == storedHash(conversationId)) return SyncResult.UpToDate
+        if (historyEditBlocked(historyEditingEnabled(), currentHash != storedHash(conversationId))) {
+            return SyncResult.BlockedEditOff(currentHash, metaOverwritten, historyDiscarded)
+        }
+        if (currentHash == storedHash(conversationId)) {
+            return when {
+                historyDiscarded -> SyncResult.ExternalEditDiscarded(metaOverwritten)
+                metaOverwritten -> SyncResult.MetaEditOverwritten
+                else -> SyncResult.UpToDate
+            }
+        }
 
         val parsed = try {
             HistoryMdParser.parseMd(mdText)
         } catch (e: HistoryParseException) {
-            return SyncResult.Failed(e.message ?: "Could not read history.md.")
+            return SyncResult.Failed(e.message ?: "Could not read history.md.", metaOverwritten, historyDiscarded)
         }
         if (parsed.session != conversationId.take(8)) {
             return SyncResult.Failed(
                 "history.md is for session \"${parsed.session}\", not this chat (${conversationId.take(8)}). The file was left unchanged.",
+                metaOverwritten,
+                historyDiscarded,
             )
         }
         val metaText = runCatching { withContext(Dispatchers.IO) { fs.readSessionText(metaPath) } }.getOrNull()
-            ?: return SyncResult.Failed("history.meta.json is missing next to history.md. The file was left unchanged.")
+            ?: return SyncResult.Failed("history.meta.json is missing next to history.md. The file was left unchanged.", metaOverwritten, historyDiscarded)
         val meta = try {
             HistoryMdParser.parseMeta(metaText)
         } catch (e: HistoryParseException) {
-            return SyncResult.Failed(e.message ?: "Could not read history.meta.json.")
+            return SyncResult.Failed(e.message ?: "Could not read history.meta.json.", metaOverwritten, historyDiscarded)
         }
         if (meta.session != parsed.session) {
             return SyncResult.Failed(
                 "history.meta.json is for session \"${meta.session}\" but history.md is for \"${parsed.session}\". The file was left unchanged.",
+                metaOverwritten,
+                historyDiscarded,
+            )
+        }
+        if (externalGhostAddition(db.messages().getAll(conversationId), parsed)) {
+            return SyncResult.Failed(
+                "Ghost turns can only be added in the app. The file was left unchanged.",
+                metaOverwritten,
+                historyDiscarded,
             )
         }
         val missing = parsed.messages.firstOrNull { it.id !in meta.messages }
         if (missing != null) {
             return SyncResult.Failed(
                 "history.meta.json has no entry for message \"${missing.id}\". The file was left unchanged.",
+                metaOverwritten,
+                historyDiscarded,
             )
         }
         val applied = applyParsed(conversationId, parsed, meta)
@@ -167,6 +299,7 @@ class HistorySync(
                 }
                 withContext(Dispatchers.IO) {
                     fs.writeSessionText(HistoryExporter.metaPath(convAfter), newMeta)
+                    storeMetaTextHash(conversationId, newMeta)
                     val back = HistoryMdParser.parseMeta(
                         fs.readSessionText(HistoryExporter.metaPath(convAfter))
                     )
@@ -192,8 +325,15 @@ class HistorySync(
         }
         storeHash(conversationId, currentHash)
         storeSyncedIds(conversationId, parsed.messages.map { it.id }.toSet())
-        return if (applied.changed == 0 && applied.deleted == 0) SyncResult.UpToDate
-        else SyncResult.Imported(applied.changed, applied.deleted)
+        return if (applied.changed == 0 && applied.deleted == 0) {
+            when {
+                historyDiscarded -> SyncResult.ExternalEditDiscarded(metaOverwritten)
+                metaOverwritten -> SyncResult.MetaEditOverwritten
+                else -> SyncResult.UpToDate
+            }
+        } else {
+            SyncResult.Imported(applied.changed, applied.deleted, metaOverwritten, historyDiscarded)
+        }
     }
 
     private data class AppliedCounts(val changed: Int, val deleted: Int, val semanticEdit: Boolean = false)
@@ -399,6 +539,8 @@ class HistorySync(
     private suspend fun exportLocked(conversationId: String): Boolean {
         return runCatching {
             val conv = db.conversations().get(conversationId) ?: return false
+            val metaEdited = metaEditedBeforeOverwrite(conversationId, HistoryExporter.metaPath(conv))
+            val historyEdited = historyEditedBeforeOverwrite(conversationId, HistoryExporter.historyPath(conv))
             val rows = db.messages().getAll(conversationId)
             val (md, meta) = withContext(Dispatchers.IO) {
                 HistoryExporter.renderHistory(conv, rows) to HistoryExporter.renderMeta(conv, rows)
@@ -412,7 +554,10 @@ class HistorySync(
                 }
             }
             storeHash(conversationId, hashOf(md))
+            storeMetaTextHash(conversationId, meta)
             storeSyncedIds(conversationId, HistoryExporter.exportedMessageIds(rows))
+            if (metaEdited) markMetaNotice(conversationId)
+            if (historyEdited) markHistoryNotice(conversationId)
             true
         }.getOrDefault(false)
     }
@@ -432,13 +577,17 @@ class HistorySync(
             }
             val mdSection = section ?: return false
             val lines = metaLines ?: return false
-            val newHash: String? = withContext(Dispatchers.IO) {
+            val appended: Pair<String, String>? = withContext(Dispatchers.IO) {
                 val mdPath = HistoryExporter.historyPath(conv)
                 val metaPath = HistoryExporter.metaPath(conv)
                 val currentMd = fs.readSessionText(mdPath)
                 if (hashOf(currentMd) != stored) return@withContext null
                 if (maxTurnIn(currentMd) >= turnNo) return@withContext null
                 val currentMeta = fs.readSessionText(metaPath)
+                val storedMeta = storedMetaHash(conversationId)
+                if (storedMeta == null || hashOf(currentMeta) != storedMeta) {
+                    return@withContext null
+                }
                 if (!isJsonlMeta(currentMeta)) return@withContext null
                 val headerLine = currentMeta.lines().firstOrNull { it.isNotBlank() }
                 if (headerLine != HistoryExporter.renderMetaHeaderLine(conv)) {
@@ -460,10 +609,11 @@ class HistorySync(
                 if (!expectedIds.all { it in backMeta.messages }) {
                     throw IllegalStateException("history.meta.json verification failed after appending.")
                 }
-                hashOf(backMd)
+                hashOf(backMd) to fs.readSessionText(metaPath)
             }
-            val hash = newHash ?: return false
+            val (hash, appendedMeta) = appended ?: return false
             storeHash(conversationId, hash)
+            storeMetaTextHash(conversationId, appendedMeta)
             val appendedIds = lines.map { json.decodeFromString(HistoryMetaEntry.serializer(), it).id }.toSet()
             storeSyncedIds(conversationId, baseIds + appendedIds)
             true
@@ -484,6 +634,7 @@ class HistorySync(
             if (maxTurnIn(currentMd) < turnNo) return false
             val newBranch = conv.historyBranch + 1
             val forked = conv.copy(historyBranch = newBranch)
+            val metaEdited = metaEditedBeforeOverwrite(conversationId, HistoryExporter.metaPath(forked))
             val (md, meta) = withContext(Dispatchers.IO) {
                 HistoryExporter.renderHistory(conv, rows) to HistoryExporter.renderMeta(conv, rows)
             }
@@ -497,7 +648,9 @@ class HistorySync(
             }
             db.conversations().setHistoryBranch(conversationId, newBranch)
             storeHash(conversationId, hashOf(md))
+            storeMetaTextHash(conversationId, meta)
             storeSyncedIds(conversationId, HistoryExporter.exportedMessageIds(rows))
+            if (metaEdited) markMetaNotice(conversationId)
             true
         }.getOrDefault(false)
     }

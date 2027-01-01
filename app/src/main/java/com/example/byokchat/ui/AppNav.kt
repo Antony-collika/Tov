@@ -145,6 +145,7 @@ fun AppNav() {
                             nav.navigate("main-conversation/$id")
                         },
                         onPanel = { nav.navigate("panel?id=$id") },
+                        onOpenHistoryEdit = { nav.navigate("card-edit/history?cid=$id") },
                         onOpenStorage = { nav.navigate("settings-storage") },
                         onOpenBrowser = { nav.navigate("browser?cid=$id") },
                     )

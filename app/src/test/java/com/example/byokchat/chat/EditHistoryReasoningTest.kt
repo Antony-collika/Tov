@@ -194,4 +194,36 @@ class EditHistoryReasoningTest {
         )
         assertEquals(2, HistoryMdParser.parseMeta(legacyMeta).reasoning_epoch)
     }
+
+    @Test
+    fun externalHistoryEditGateAndGhostAddition() {
+        assertTrue(historyEditBlocked(editingEnabled = false, historyChanged = true))
+        assertFalse(historyEditBlocked(editingEnabled = false, historyChanged = false))
+        assertFalse(historyEditBlocked(editingEnabled = true, historyChanged = true))
+
+        val existing = rows(1..1, epoch = 0).filter { it.role != "tool" && it.text.isNotBlank() }
+        fun parsed(messages: List<ParsedHistoryMessage>) =
+            ParsedHistory(session = "c1", title = "Chat", created = null, nextTurn = 3, messages = messages)
+        val base = existing.map {
+            ParsedHistoryMessage(it.id, it.turnNo, it.role, it.text, ghost = it.ghost)
+        }
+        assertFalse(externalGhostAddition(existing, parsed(base)))
+        assertTrue(
+            externalGhostAddition(
+                existing,
+                parsed(base + ParsedHistoryMessage("ghost-new", 2, "user", "Q", ghost = true)),
+            ),
+        )
+        assertTrue(
+            externalGhostAddition(
+                existing,
+                parsed(base.mapIndexed { i, m -> if (i == 0) m.copy(ghost = true) else m }),
+            ),
+        )
+        val ghostRows = existing.mapIndexed { i, row -> if (i == 0) row.copy(ghost = true) else row }
+        val ghostBase = ghostRows.map {
+            ParsedHistoryMessage(it.id, it.turnNo, it.role, it.text, ghost = it.ghost)
+        }
+        assertFalse(externalGhostAddition(ghostRows, parsed(ghostBase)))
+    }
 }

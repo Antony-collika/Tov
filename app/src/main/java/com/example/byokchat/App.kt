@@ -124,7 +124,7 @@ class AppContainer(val context: Context) {
     val recentlyPlayed = RecentlyPlayedStore(RoomRecentlyPlayedStorage(db.recentlyPlayed()))
     val notifier = ChatNotifier(context)
     val layoutStore = RequestLayoutStore(context, settings)
-    val historySync = HistorySync(context, db, fs)
+    val historySync = HistorySync(context, db, fs) { settings.historyEditingEnabled.value }
     val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration, activityStatus = agentActivity, currentAgent = { id -> agentStore.team.value.agents.firstOrNull { it.id == id } })
     val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration)
 

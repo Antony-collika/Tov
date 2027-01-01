@@ -315,6 +315,15 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
     var historyEditNotice by mutableStateOf<String?>(null)
         private set
 
+    var historyEditBlocked by mutableStateOf(false)
+        private set
+
+    private var dismissedBlockedHistoryHash: String? = null
+
+    fun dismissHistoryEditBlocked() {
+        historyEditBlocked = false
+    }
+
     private fun historyEditingEnabled(): Boolean =
         app.settings.historyEditingEnabled.value
 
@@ -338,10 +347,43 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         try {
             val sync = app.historySync ?: return
             when (val r = sync.syncOnOpen(conversationId) { app.engine.activeConversations.value.contains(conversationId) }) {
-                is HistorySync.SyncResult.Failed ->
+                is HistorySync.SyncResult.Failed -> {
+                    if (r.metaOverwritten) {
+                        _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
+                    }
+                    if (r.historyDiscarded) {
+                        _events.emit(ChatEvent.Error("Your earlier edit to history.md had no effect — the file was overwritten."))
+                    }
                     _events.emit(ChatEvent.Error("Could not sync history.md: ${r.error}"))
-                HistorySync.SyncResult.ExternalEditDiscarded ->
+                }
+                is HistorySync.SyncResult.BlockedEditOff -> {
+                    if (r.metaOverwritten) {
+                        _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
+                    }
+                    if (r.historyDiscarded) {
+                        _events.emit(ChatEvent.Error("Your earlier edit to history.md had no effect — the file was overwritten."))
+                    }
+                    if (r.historyHash != dismissedBlockedHistoryHash) {
+                        dismissedBlockedHistoryHash = r.historyHash
+                        historyEditBlocked = true
+                    }
+                }
+                is HistorySync.SyncResult.Imported -> {
+                    if (r.metaOverwritten) {
+                        _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
+                    }
+                    if (r.historyDiscarded) {
+                        _events.emit(ChatEvent.Error("Your earlier edit to history.md had no effect — the file was overwritten."))
+                    }
+                }
+                HistorySync.SyncResult.MetaEditOverwritten ->
+                    _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
+                is HistorySync.SyncResult.ExternalEditDiscarded -> {
+                    if (r.metaOverwritten) {
+                        _events.emit(ChatEvent.Error("history.meta.json cannot be edited. Your edit was overwritten."))
+                    }
                     _events.emit(ChatEvent.Error("Your edit to history.md while the AI was answering had no effect — the file was overwritten when the answer finished."))
+                }
                 else -> Unit
             }
             val conv = db.conversations().get(conversationId)

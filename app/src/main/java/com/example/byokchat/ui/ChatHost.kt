@@ -42,6 +42,7 @@ fun ChatHost(
     onInspector: () -> Unit,
     onRequestLog: () -> Unit,
     onPanel: () -> Unit,
+    onOpenHistoryEdit: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenSubConversation: (agentId: String) -> Unit,
@@ -131,6 +132,7 @@ fun ChatHost(
                 onOpenMainConversation = onOpenMainConversation,
                 onOpenRequestLog = onRequestLog,
                 onOpenRequestPanel = onPanel,
+                onOpenHistoryEdit = onOpenHistoryEdit,
                 onOpenStorage = onOpenStorage,
                 onOpenBrowser = onOpenBrowser,
             )

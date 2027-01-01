@@ -104,6 +104,7 @@ fun ChatScreen(
     onOpenMainConversation: () -> Unit,
     onOpenRequestLog: () -> Unit,
     onOpenRequestPanel: () -> Unit,
+    onOpenHistoryEdit: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBrowser: () -> Unit,
 ) {
@@ -796,6 +797,27 @@ fun ChatScreen(
         val notice = vm.historyEditNotice ?: return@LaunchedEffect
         Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
         vm.dismissHistoryEditNotice()
+    }
+    if (vm.historyEditBlocked) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissHistoryEditBlocked() },
+            title = { Text("History editing is off") },
+            text = {
+                Text(
+                    "Your edit to history.md was not applied. " +
+                        "Turn on Edit history in RCP History, then return to this chat to sync it."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.dismissHistoryEditBlocked()
+                    onOpenHistoryEdit()
+                }) { Text("Open History") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissHistoryEditBlocked() }) { Text("Close") }
+            },
+        )
     }
     regenPrompt?.let { rp ->
         AlertDialog(
