@@ -190,6 +190,8 @@ fun ChatScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showContextEngine by remember { mutableStateOf(false) }
     var showRecentlyPlayed by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var historyHighlightId by remember { mutableStateOf<String?>(null) }
     var recentlyPlayedTracks by remember { mutableStateOf<List<PlayedTrack>>(emptyList()) }
     LaunchedEffect(showRecentlyPlayed, conversationId) {
         if (showRecentlyPlayed) {
@@ -520,7 +522,7 @@ fun ChatScreen(
                                             label = "History",
                                             onClick = {
                                                 showMenu = false
-                                                onOpenMessages()
+                                                showHistory = true
                                             },
                                         )
                                         TovMenuRow(
@@ -725,6 +727,13 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(visible, key = { it.id }, contentType = { it.role }) { m ->
+                      Box(
+                        Modifier.fillMaxWidth().background(
+                            if (m.id == historyHighlightId) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            else Color.Transparent,
+                            androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                        ),
+                      ) {
                         val cur = matches.getOrNull(currentIdx)
                         val hl = if (searchOpen && query.isNotBlank()) Highlight(query, if (cur?.messageId == m.id) cur.occurrence else -1) else null
                         if (m.role == "event") {
@@ -794,6 +803,7 @@ fun ChatScreen(
                                 )
                             }
                         }
+                      }
                     }
                 }
                 if (showScrollDown) {
@@ -883,6 +893,57 @@ fun ChatScreen(
     }
     }
 
+    if (showHistory) {
+        HistoryBottomSheet(
+            messages = chrono,
+            senderName = { m ->
+                when {
+                    m.role == "user" -> "You"
+                    m.role == "event" -> "Event"
+                    m.sender != null -> subAgentMember(m.sender).name
+                    else -> mainMember?.name ?: "Assistant"
+                }
+            },
+            editEnabled = historyEditingEnabled,
+            generating = generating,
+            historyFileAvailable = conv != null && sessionStorageUri != null,
+            onToggleEdit = { container.settings.setHistoryEditingEnabled(it) },
+            onOpenHistoryFile = {
+                val path = conv?.let { com.example.byokchat.chat.HistoryExporter.historyPath(it) }
+                if (path != null) {
+                    openFileAt(context, container.fs, path, onError = { msg ->
+                        scope.launch { snackbar.showSnackbar(msg) }
+                    }, inSessionStorage = true)
+                }
+            },
+            onEdit = { m -> showHistory = false; actions.edit(m) },
+            onDelete = { m -> showHistory = false; deleteConfirm = m },
+            onJump = { m ->
+                showHistory = false
+                scope.launch {
+                    var idx = visible.indexOfFirst { it.id == m.id }
+                    if (idx < 0) idx = visible.indexOfFirst { it.turnId == m.turnId }
+                    if (idx >= 0) {
+                        followNewest = false
+                        listState.scrollToItem(idx)
+                        historyHighlightId = visible[idx].id
+                        kotlinx.coroutines.delay(1800)
+                        if (historyHighlightId == visible[idx].id) historyHighlightId = null
+                    }
+                }
+            },
+            onDismiss = { showHistory = false },
+        )
+    }
+    deleteConfirm?.let { m ->
+        ConfirmDialog(
+            title = "Delete turn?",
+            message = "Deleting a message removes its whole turn: the question, the tool rounds and the answer.",
+            confirmLabel = "Delete",
+            onConfirm = { deleteConfirm = null; vm.deleteTurn(m.turnId) },
+            onDismiss = { deleteConfirm = null },
+        )
+    }
     if (showModelPicker) {
         ModelPickerSheet(
             providers = providers,
