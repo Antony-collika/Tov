@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +69,9 @@ internal fun InputBar(
     onPickGallery: () -> Unit,
     subAgents: List<GroupMember>,
     onOpenMembers: () -> Unit,
+    servingAgentName: String? = null,
+    onSelectAgent: (String) -> Unit = {},
+    onClearServingAgent: () -> Unit = {},
     textFiles: List<PendingTextFile>,
     onRemoveTextFile: (PendingTextFile) -> Unit,
     onPickTextFile: () -> Unit,
@@ -139,6 +144,47 @@ internal fun InputBar(
                     }
                 }
             }
+            if (servingAgentName != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .padding(start = 4.dp, bottom = 8.dp)
+                        .height(32.dp)
+                        .widthIn(max = 280.dp),
+                ) {
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "Talk to $servingAgentName",
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable(onClick = onClearServingAgent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Talk to Main again",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
             Surface(
                 shape = TovShapes.sheet,
                 color = tovExtraColors().chatInputBackground,
@@ -149,7 +195,7 @@ internal fun InputBar(
                         value = draft,
                         onValueChange = { new -> onDraft(new) },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-                        placeholder = { Text("Ask anything") },
+                        placeholder = { Text(if (servingAgentName != null) "Ask $servingAgentName anything" else "Ask anything") },
                         maxLines = 6,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -211,7 +257,11 @@ internal fun InputBar(
                                             TovMenuEmptyRow("No sub-agents")
                                         } else {
                                             subAgents.forEach { agent ->
-                                                TovMenuAgentRow(agent.name, agent.role)
+                                                TovMenuAgentRow(agent.name, agent.role) {
+                                                    attachMenu = false
+                                                    attachSubAgents = false
+                                                    onSelectAgent(agent.id)
+                                                }
                                             }
                                         }
                                     }

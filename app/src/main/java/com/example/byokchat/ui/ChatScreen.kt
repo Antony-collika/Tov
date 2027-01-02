@@ -124,6 +124,7 @@ fun ChatScreen(
     val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
     val members by vm.members.collectAsState()
+    val servingAgent by vm.servingAgent.collectAsState()
     val waitingDeliveries by vm.waitingDeliveries.collectAsState()
     val mainMember = members.firstOrNull { it.id == "main" }
     val retriedTurns by vm.retriedTurns.collectAsState()
@@ -312,7 +313,7 @@ fun ChatScreen(
         segments.associateBy { it.anchorId }
     }
     val workingSenderIds: Set<String?> = buildSet {
-        if (generating) add(null)
+        if (generating) add(servingAgent?.id)
         members.filter { it.status == MemberStatus.WORKING && it.id != "main" }
             .forEach { add(it.id) }
     }
@@ -415,8 +416,11 @@ fun ChatScreen(
                 },
                 onStop = vm::stop,
                 onPickGallery = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                subAgents = members.filter { it.isAgent },
+                subAgents = members.filter { it.isAgent && it.enabled },
                 onOpenMembers = onOpenMembers,
+                servingAgentName = servingAgent?.name,
+                onSelectAgent = { vm.setServingAgent(it) },
+                onClearServingAgent = { vm.setServingAgent(null) },
                 textFiles = vm.pendingTextFiles,
                 onRemoveTextFile = vm::removePendingTextFile,
                 onPickTextFile = { textFileLauncher.launch("*/*") },

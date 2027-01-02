@@ -53,10 +53,13 @@ object ContextBuilder {
         val turnNumbers = TurnNumbers.effectiveTurnNumbers(effectiveRows)
         val converted = turns.entries
             .map { (turnId, rs) ->
+                val servingTurn = rs.any { it.role == "user" } &&
+                    rs.none { it.role == "assistant" && it.sender == null }
                 turnId to sanitize(rs.flatMap { r ->
                     toAiList(
                         r, nameForUid, includeErrorTurns,
                         reasoningCut = r.reasoningEpoch < currentReasoningEpoch && turnId != activeTurnId,
+                        includeSender = servingTurn,
                     )
                 })
             }
@@ -121,8 +124,9 @@ object ContextBuilder {
         nameForUid: (String) -> String?,
         includeErrorTurns: Boolean = false,
         reasoningCut: Boolean = false,
+        includeSender: Boolean = false,
     ): List<AiMessage> {
-        val base = toAi(m, nameForUid, includeErrorTurns, reasoningCut) ?: return emptyList()
+        val base = toAi(m, nameForUid, includeErrorTurns, reasoningCut, includeSender) ?: return emptyList()
         val images = if (m.role == "tool") m.images() else emptyList()
         if (images.isEmpty()) return listOf(base)
         return listOf(
@@ -167,6 +171,7 @@ object ContextBuilder {
         nameForUid: (String) -> String?,
         includeErrorTurns: Boolean = false,
         reasoningCut: Boolean = false,
+        includeSender: Boolean = false,
     ): AiMessage? = when (m.role) {
         "user" -> AiMessage(
             Role.USER,
@@ -176,7 +181,7 @@ object ContextBuilder {
             reasoningEpoch = m.reasoningEpoch,
         )
         "assistant" -> {
-            if (m.sender != null) null
+            if (m.sender != null && !includeSender) null
             else if (m.status == "error" && includeErrorTurns) {
                 AiMessage(
                     Role.ASSISTANT, text = m.text.ifBlank { m.error ?: "" },

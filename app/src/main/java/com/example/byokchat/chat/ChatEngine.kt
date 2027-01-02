@@ -18,6 +18,8 @@ import com.example.byokchat.data.isDefaultTitle
 import com.example.byokchat.data.MessageEntity
 import com.example.byokchat.data.encodeImages
 import com.example.byokchat.data.ProviderType
+import com.example.byokchat.data.CardKind
+import com.example.byokchat.data.RequestCard
 import com.example.byokchat.data.RequestLayout
 import com.example.byokchat.data.RequestLayoutStore
 import com.example.byokchat.data.SettingsRepository
@@ -25,6 +27,7 @@ import com.example.byokchat.browser.AgentRunEnd
 import com.example.byokchat.browser.BrowserNarrationGate
 import com.example.byokchat.browser.DirectOrderText
 import com.example.byokchat.util.ModelTimeBudget
+import com.example.byokchat.tools.CallerScope
 import com.example.byokchat.tools.RunScope
 import com.example.byokchat.tools.WorkspaceFs
 import kotlinx.coroutines.CancellationException
@@ -65,11 +68,13 @@ class ChatEngine(
     private val fs: WorkspaceFs? = null,
     private val historySync: HistorySync? = null,
     private val browserNarration: BrowserNarrationGate? = null,
+    private val currentAgent: ((String) -> SubAgentConfig?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val jobs = ConcurrentHashMap<String, Job>()
     private val interruptedWriteMutex = Mutex()
     private val turnIds = ConcurrentHashMap<String, String>()
+    private val runKeys = ConcurrentHashMap<String, String>()
     private val settleMutex = Mutex()
     private val _active = MutableStateFlow<Set<String>>(emptySet())
     val activeConversations: StateFlow<Set<String>> = _active.asStateFlow()
@@ -86,15 +91,17 @@ class ChatEngine(
     private val json = Json { ignoreUnknownKeys = true }
     private val callsSer = ListSerializer(AiToolCall.serializer())
 
-    fun start(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null) {
+    fun start(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null, servingAgentId: String? = null) {
+        val agent = servingAgentId?.let { currentAgent?.invoke(it) }?.takeIf { it.enabled }
+        val runKey = agent?.let { "sub:${it.id}:$turnId" } ?: "main:$turnId"
         val oldTurnId = turnIds.remove(conversationId)
         jobs[conversationId]?.cancel()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                run(conversationId, turnId, repair, wakeText, wakeTurnNo)
+                run(conversationId, turnId, repair, wakeText, wakeTurnNo, agent, runKey)
             } finally {
                 withContext(NonCancellable) {
-                    tools.finishDirectOrders("main:$turnId")
+                    tools.finishDirectOrders(runKey)
                         .filter { !it.delivered }
                         .forEach { order ->
                             runCatching {
@@ -103,10 +110,11 @@ class ChatEngine(
                         }
                 }
                 if (!userStoppedTurns.remove(turnId)) {
-                    runCatching { onTurnEnded?.invoke(turnId, AgentRunEnd.NORMAL) }
+                    runCatching { onTurnEnded?.invoke(runKey, AgentRunEnd.NORMAL) }
                 }
                 tools.endTurn(turnId)
                 turnIds.remove(conversationId, turnId)
+                runKeys.remove(conversationId, runKey)
                 if (jobs.remove(conversationId, currentCoroutineContext()[Job])) {
                     _active.update { it - conversationId }
                     withContext(NonCancellable) {
@@ -119,6 +127,7 @@ class ChatEngine(
         }
         jobs[conversationId] = job
         turnIds[conversationId] = turnId
+        runKeys[conversationId] = runKey
         _active.update { it + conversationId }
         job.start()
         if (oldTurnId != null) scope.launch {
@@ -175,11 +184,12 @@ class ChatEngine(
 
     fun stop(conversationId: String, endKind: AgentRunEnd = AgentRunEnd.USER_STOP) {
         val turnId = turnIds.remove(conversationId)
+        val runKey = runKeys.remove(conversationId) ?: turnId?.let { "main:$it" }
         jobs.remove(conversationId)?.cancel()
         _active.update { it - conversationId }
         if (turnId != null) {
             userStoppedTurns += turnId
-            runCatching { onTurnEnded?.invoke(turnId, endKind) }
+            runCatching { runKey?.let { onTurnEnded?.invoke(it, endKind) } }
         }
         if (turnId != null) scope.launch {
             settleTurn(conversationId, turnId)
@@ -205,7 +215,7 @@ class ChatEngine(
         settleMutex.withLock { }
     }
 
-    private suspend fun run(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null) {
+    private suspend fun run(conversationId: String, turnId: String, repair: RepairMode = RepairMode.NONE, wakeText: String? = null, wakeTurnNo: Int? = null, agent: SubAgentConfig? = null, runKey: String = "main:$turnId") {
         val msgDao = db.messages()
         val myJob = currentCoroutineContext()[Job]
         val turnNo = wakeTurnNo ?: msgDao.getTurn(conversationId, turnId)
@@ -240,9 +250,9 @@ class ChatEngine(
         val timeoutMinutes = settings.maxToolRoundTimeoutMinutes.value
         val timeBudget = ModelTimeBudget(timeoutMinutes * 60_000L, System.currentTimeMillis())
         while (true) {
-            timeBudget.addApprovalWait(tools.awaitTakeoverResumed("main:$turnId"))
+            timeBudget.addApprovalWait(tools.awaitTakeoverResumed(runKey))
             writeDirectOrderUserRows(
-                msgDao, conversationId, turnId, turnNo, runReasoningEpoch,
+                msgDao, conversationId, turnId, turnNo, runReasoningEpoch, runKey,
             )
             val conv = db.conversations().get(conversationId) ?: return
             val assistantId = UUID.randomUUID().toString()
@@ -253,6 +263,7 @@ class ChatEngine(
                 turnNo = turnNo,
                 seq = (msgDao.maxSeq(conversationId) ?: 0) + 1,
                 role = "assistant",
+                sender = agent?.id,
                 text = "",
                 status = "streaming",
                 createdAt = System.currentTimeMillis(),
@@ -270,12 +281,18 @@ class ChatEngine(
             var cancelled: CancellationException? = null
             var exposed: List<com.example.byokchat.tools.ParsedTool>? = null
             try {
-                val cfg = settings.currentModelProvider()
-                    ?: throw AiException("No AI provider is selected. Go to Settings → AI providers to add one, then tap the model name in the message box to choose a model.")
+                val cfg = if (agent != null && agent.hasOwnModel) {
+                    settings.provider(agent.modelProviderId)
+                        ?: throw AiException("The agent's own model is not available: provider '${agent.modelProviderId}' was removed or renamed. Pick another model in the agent settings, or clear it to follow Main.")
+                } else {
+                    settings.currentModelProvider()
+                        ?: throw AiException("No AI provider is selected. Go to Settings → AI providers to add one, then tap the model name in the message box to choose a model.")
+                }
                 if (cfg.apiKey.isBlank() && cfg.type != ProviderType.CUSTOM) {
                     throw AiException("The provider \"${cfg.name}\" has no API key yet. Enter the key in Settings.")
                 }
-                val model = settings.currentModel.value.orEmpty()
+                val model = if (agent != null && agent.hasOwnModel) agent.model.orEmpty()
+                    else settings.currentModel.value.orEmpty()
                 if (model.isBlank()) throw AiException("No model is selected. Tap the model name in the message box to choose one.")
                 if (!cfg.effectiveBaseUrl().startsWith("http")) {
                     throw AiException("The server address of \"${cfg.name}\" is not valid (it must start with http:// or https://).")
@@ -287,16 +304,37 @@ class ChatEngine(
                 val readFile: (String) -> Result<String> = { path ->
                     runCatching { fs?.readCardFile(path) ?: error("No AI playground folder has been chosen.") }
                 }
-                val (layout, fileErrors) = withContext(Dispatchers.IO) { baseLayout.resolveFiles(readFile) }
+                val (resolvedLayout, fileErrors) = withContext(Dispatchers.IO) { baseLayout.resolveFiles(readFile) }
                 layoutStore?.setFileErrors(fileErrors)
-                val selectedUids = if (repair == RepairMode.NO_TOOLS) emptyList()
-                else layout.toolsCard()?.takeIf { it.enabled }?.effectiveSelectedToolUids(tools.allUids()).orEmpty()
-                val defsForUids = tools.definitionsForMain(selectedUids)
+                val layout = if (agent == null) resolvedLayout else {
+                    val cards = resolvedLayout.cards.mapNotNull { card ->
+                        when (card.kind) {
+                            CardKind.SYSTEM -> card.copy(text = agent.systemPrompt, enabled = true)
+                            CardKind.FREE -> null
+                            else -> card
+                        }
+                    }
+                    if (cards.any { it.kind == CardKind.SYSTEM }) resolvedLayout.copy(cards = cards)
+                    else resolvedLayout.copy(
+                        cards = listOf(
+                            RequestCard(RequestLayout.SYSTEM_ID, CardKind.SYSTEM, text = agent.systemPrompt),
+                        ) + cards,
+                    )
+                }
+                val defsForUids = when {
+                    repair == RepairMode.NO_TOOLS -> emptyList()
+                    agent != null -> tools.definitionsForSub(agent)
+                        .filterNot { (uid, _) -> uid in SERVING_EXCLUDED_TOOL_UIDS }
+                    else -> {
+                        val selectedUids = layout.toolsCard()?.takeIf { it.enabled }
+                            ?.effectiveSelectedToolUids(tools.allUids()).orEmpty()
+                        tools.definitionsForMain(selectedUids)
+                    }
+                }
                 exposed = defsForUids.map { (uid, def) ->
                     com.example.byokchat.tools.ParsedTool(uid, def.name, def.description)
                 }
-                val toolDefs = if (repair == RepairMode.NO_TOOLS) emptyList()
-                else defsForUids.map { it.second }
+                val toolDefs = defsForUids.map { it.second }
                 val system = layout.systemText(vars)
                 val budget = ContextBuilder.budget(
                     cfg, model, system,
@@ -348,7 +386,7 @@ class ChatEngine(
                             if (now - lastLive >= LIVE_INTERVAL_MS) {
                                 _live.update { it + (assistantId to text.toString()) }
                                 browserNarration?.roundText(
-                                    conversationId, "main", assistantId, text.toString(),
+                                    conversationId, agent?.id ?: "main", assistantId, text.toString(),
                                 )
                                 lastLive = now
                             }
@@ -374,7 +412,7 @@ class ChatEngine(
             calls = calls.map { it.copy(uid = tools.uidForName(it.name, exposed)) }
 
             val replyText = text.toString()
-            browserNarration?.roundText(conversationId, "main", assistantId, replyText)
+            browserNarration?.roundText(conversationId, agent?.id ?: "main", assistantId, replyText)
 
             var persistError: String? = null
             try {
@@ -427,14 +465,14 @@ class ChatEngine(
             cancelled?.let { throw it }
             if (error == null && calls.isEmpty() &&
                 rounds < settings.maxToolRounds.value &&
-                tools.hasDirectOrders("main:$turnId")
+                tools.hasDirectOrders(runKey)
             ) {
                 continue
             }
             if (error != null || calls.isEmpty()) {
                 if (jobs[conversationId] === myJob) {
                     browserNarration?.roundFinished(
-                        conversationId, "main", assistantId, replyText,
+                        conversationId, agent?.id ?: "main", assistantId, replyText,
                     )
                 }
                 if (jobs[conversationId] === myJob) notifyFinished(conversationId, displayTitle(conv.title), success = error == null && replyText.isNotEmpty(), answer = replyText)
@@ -474,7 +512,7 @@ class ChatEngine(
                     )
                 )
                 browserNarration?.roundFinished(
-                    conversationId, "main", assistantId, replyText,
+                    conversationId, agent?.id ?: "main", assistantId, replyText,
                 )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
                 exportHistoryInBackground(conversationId, turnNo)
@@ -498,7 +536,7 @@ class ChatEngine(
                     )
                 )
                 browserNarration?.roundFinished(
-                    conversationId, "main", assistantId, replyText,
+                    conversationId, agent?.id ?: "main", assistantId, replyText,
                 )
                 notifyFinished(conversationId, displayTitle(conv.title), success = false, answer = "")
                 exportHistoryInBackground(conversationId, turnNo)
@@ -506,9 +544,9 @@ class ChatEngine(
             }
             for ((callIndex, call) in calls.withIndex()) {
                 timeBudget.addApprovalWait(
-                    tools.awaitTakeoverResumed("main:$turnId"),
+                    tools.awaitTakeoverResumed(runKey),
                 )
-                if (tools.hasDirectOrders("main:$turnId")) {
+                if (tools.hasDirectOrders(runKey)) {
                     for (skipped in calls.subList(callIndex, calls.size)) {
                         val skippedUid = skipped.uid
                             ?: tools.uidForName(skipped.name, exposed)
@@ -533,25 +571,26 @@ class ChatEngine(
                         ToolOutcome(toolUid, refusal, false)
                     } ?: withContext(
                         RunScope(
-                            "main:$turnId",
+                            runKey,
                             explicitUserTask = wakeText == null,
                             taskStartedAtMs = taskStartedAtMs,
-                            agentName = "Main",
+                            agentName = agent?.name ?: "Main",
                             turnNo = turnNo,
-                        ),
+                        ) + (agent?.let { CallerScope(it.id) }
+                            ?: kotlinx.coroutines.EmptyCoroutineContext),
                     ) {
                         tools.execute(call, turnId, exposed, conversationId)
                     }
                         .also { errorBlocker.recordOutcome(toolUid, callAction, it.classification) }
                 } catch (e: CancellationException) {
-                    browserNarration?.toolFinished(conversationId, "main", completed = false)
+                    browserNarration?.toolFinished(conversationId, agent?.id ?: "main", completed = false)
                     writeInterruptedResults(msgDao, conversationId, turnId, turnNo, calls, calls.indexOf(call), runReasoningEpoch)
                     throw e
                 } catch (e: Exception) {
-                    browserNarration?.toolFinished(conversationId, "main", completed = false)
+                    browserNarration?.toolFinished(conversationId, agent?.id ?: "main", completed = false)
                     throw e
                 }
-                browserNarration?.toolFinished(conversationId, "main", completed = true)
+                browserNarration?.toolFinished(conversationId, agent?.id ?: "main", completed = true)
                 if (jobs[conversationId] !== myJob) return
                 timeBudget.addApprovalWait(outcome.approvalWaitMs)
                 recordToolResult(msgDao, conversationId, turnId, turnNo, call, outcome, runReasoningEpoch)
@@ -565,8 +604,9 @@ class ChatEngine(
         turnId: String,
         turnNo: Int,
         reasoningEpoch: Int,
+        runKey: String,
     ) {
-        tools.drainDirectOrders("main:$turnId").forEach { order ->
+        tools.drainDirectOrders(runKey).forEach { order ->
             msgDao.upsert(
                 MessageEntity(
                     id = UUID.randomUUID().toString(),
@@ -878,6 +918,9 @@ class ChatEngine(
     }
 
     companion object {
+        private val SERVING_EXCLUDED_TOOL_UIDS = setOf(
+            "sub.send", "sub.delegate", "sub.recruit", "sub.stop", "sub.wake", "sub.recall",
+        )
         const val MAX_TOOL_ROUNDS = 12
         private const val LIVE_INTERVAL_MS = 200L
         private const val DB_FLUSH_MS = 3000L

@@ -359,12 +359,21 @@ internal fun TovMenuDivider() {
 }
 
 @Composable
-internal fun TovMenuAgentRow(name: String, role: String) {
+internal fun TovMenuAgentRow(name: String, role: String, onClick: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .semantics { role = Role.Button }
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = ChatMenuTokens.horizontalPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),

@@ -67,6 +67,22 @@ class ContextBuilderToolOrderTest {
     }
 
     @Test
+    fun servingAgentTurnStaysInHistory() {
+        val rows = listOf(
+            row("u1", "t1", 1, "user", "hello"),
+            row("a1", "t1", 2, "assistant", "Hi from Main."),
+            row("u2", "t2", 3, "user", "find the news"),
+            row("a2", "t2", 4, "assistant", "Here is the news.", sender = "researcher"),
+            row("a3", "t3", 5, "assistant", "Delegated result.", sender = "researcher"),
+            row("u3", "t4", 6, "user", "thanks"),
+        )
+        val plan = ContextBuilder.plan(rows, budget = 100_000, nameForUid = { null })
+        val texts = plan.messages.map { it.text }
+        assertTrue(texts.contains("Here is the news."))
+        assertTrue(texts.none { it.contains("Delegated result") })
+    }
+
+    @Test
     fun subMessagesAtTheEndDoNotEndTheRequestWithAModelTurn() {
         val calls = json.encodeToString(
             callsSer,

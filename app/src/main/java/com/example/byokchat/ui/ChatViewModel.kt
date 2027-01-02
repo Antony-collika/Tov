@@ -111,6 +111,26 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
 
     val team: StateFlow<com.example.byokchat.chat.SubAgentTeam> = app.agentStore.team
 
+    private val _servingAgentId = MutableStateFlow<String?>(null)
+
+    val servingAgent: StateFlow<com.example.byokchat.chat.SubAgentConfig?> =
+        combine(_servingAgentId, app.agentStore.team) { id, team ->
+            id?.let { team.byId(it) }?.takeIf { it.enabled }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun setServingAgent(agentId: String?) {
+        _servingAgentId.value = agentId?.takeIf { id ->
+            app.agentStore.team.value.byId(id)?.enabled == true
+        }
+    }
+
+    private fun liveServingAgentId(): String? {
+        val id = _servingAgentId.value ?: return null
+        if (app.agentStore.team.value.byId(id)?.enabled == true) return id
+        _servingAgentId.value = null
+        return null
+    }
+
     private val _peakMembers = MutableStateFlow(2)
     val peakMembers: StateFlow<Int> = _peakMembers.asStateFlow()
 
@@ -149,12 +169,15 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             }
             return pillLabel(last, running = running, done = !running, agentNameFor = agentNameFor)
         }
+        val servingId = _servingAgentId.value?.takeIf { id ->
+            team.byId(id)?.enabled == true
+        }
         val base = listOf(
             GroupMember(id = "you", name = "You", role = "User", status = MemberStatus.IDLE, isUser = true),
             GroupMember(
                 id = "main", name = "Main", role = "Main agent",
-                status = if (gen) MemberStatus.WORKING else MemberStatus.IDLE,
-                currentTask = workLabel(null, gen),
+                status = if (gen && servingId == null) MemberStatus.WORKING else MemberStatus.IDLE,
+                currentTask = workLabel(null, gen && servingId == null),
             ),
         )
         val convSubs = subs.filterKeys { it.conversationId == conversationId }
@@ -163,6 +186,12 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             val running = convSubs.entries.firstOrNull { it.key.agentId == agent.id }?.value
             val waitingFor = convWaiting[agent.id]
             when {
+                gen && servingId == agent.id -> GroupMember(
+                    id = agent.id, name = agent.name, role = agent.role,
+                    status = MemberStatus.WORKING,
+                    currentTask = workLabel(agent.id, true),
+                    enabled = agent.enabled, isAgent = true,
+                )
                 running != null -> GroupMember(
                     id = agent.id, name = agent.name, role = agent.role,
                     status = MemberStatus.WORKING,
@@ -474,7 +503,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             if (conv != null && isDefaultTitle(conv.title)) {
                 db.conversations().rename(conversationId, temporaryTitle(text))
             }
-            app.engine.start(conversationId, turnId)
+            app.engine.start(conversationId, turnId, servingAgentId = liveServingAgentId())
         }
     }
 
@@ -598,7 +627,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             }
             app.ops.prepareRegenerateHere(conversationId, turnId, newUserText)
             app.historySync?.forkHistory(conversationId, turnId)
-            app.engine.start(conversationId, turnId)
+            app.engine.start(conversationId, turnId, servingAgentId = liveServingAgentId())
         }
     }
 
@@ -650,7 +679,7 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
             }
             app.ops.prepareRegenerateHere(conversationId, turnId, null)
             app.historySync?.forkHistory(conversationId, turnId)
-            app.engine.start(conversationId, turnId, repair)
+            app.engine.start(conversationId, turnId, repair, servingAgentId = liveServingAgentId())
         }
     }
 

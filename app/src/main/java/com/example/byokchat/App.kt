@@ -126,7 +126,7 @@ class AppContainer(val context: Context) {
     val layoutStore = RequestLayoutStore(context, settings)
     val historySync = HistorySync(context, db, fs) { settings.historyEditingEnabled.value }
     val subRunner = SubAgentRunner(settings, db, registry, fs, requestLog, historySync, browserNarration = browserNarration, activityStatus = agentActivity, currentAgent = { id -> agentStore.team.value.agents.firstOrNull { it.id == id } })
-    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration)
+    val engine = ChatEngine(db, settings, registry, notifier, requestLog, layoutStore, fs, historySync, browserNarration = browserNarration, currentAgent = { id -> agentStore.team.value.agents.firstOrNull { it.id == id } })
 
     val pendingConversation = MutableStateFlow<String?>(null)
 
@@ -142,8 +142,8 @@ class AppContainer(val context: Context) {
         registry.subRunner = subRunner
         subRunner.onWake = { conv, outcomes -> engine.requestWake(conv, outcomes) }
         subRunner.onRunEnded = { runKey, kind -> browserSession.endAgentRun(runKey, kind) }
-        engine.onTurnEnded = { turnId, kind ->
-            browserSession.endAgentRun("main:$turnId", kind)
+        engine.onTurnEnded = { runKey, kind ->
+            browserSession.endAgentRun(runKey, kind)
         }
         browserSession.onAgentActionExecuted = { conversationId ->
             if (conversationId != null) browserNarration.actionExecuted(conversationId)
