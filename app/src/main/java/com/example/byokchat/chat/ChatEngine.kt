@@ -577,7 +577,7 @@ class ChatEngine(
                             agentName = agent?.name ?: "Main",
                             turnNo = turnNo,
                         ) + (agent?.let { CallerScope(it.id) }
-                            ?: kotlinx.coroutines.EmptyCoroutineContext),
+                            ?: kotlin.coroutines.EmptyCoroutineContext),
                     ) {
                         tools.execute(call, turnId, exposed, conversationId)
                     }

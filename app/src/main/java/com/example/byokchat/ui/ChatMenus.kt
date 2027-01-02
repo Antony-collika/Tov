@@ -368,7 +368,7 @@ internal fun TovMenuAgentRow(name: String, role: String, onClick: (() -> Unit)? 
             .then(
                 if (onClick != null) {
                     Modifier
-                        .semantics { role = Role.Button }
+                        .semantics { this.role = Role.Button }
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
