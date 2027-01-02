@@ -424,11 +424,13 @@ internal fun TovMenuEmptyRow(text: String) {
 @Composable
 internal fun BrowserChatFab(
     agentWorkingWeb: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     Box(modifier.size(58.dp)) {
         Surface(
+            onClick = onClick,
             shape = RoundedCornerShape(19.dp),
             color = colors.inverseSurface,
             contentColor = colors.inverseOnSurface,
@@ -437,7 +439,6 @@ internal fun BrowserChatFab(
                 .size(56.dp)
                 .align(Alignment.BottomStart)
                 .semantics {
-                    role = Role.Button
                     contentDescription = if (agentWorkingWeb) {
                         "Open browser, agent is working on the web"
                     } else {

@@ -15,8 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
@@ -838,6 +837,7 @@ fun ChatScreen(
                     } ?: Offset(maxXPx, maxYPx)
                     BrowserChatFab(
                         agentWorkingWeb = agentWorkingWeb,
+                        onClick = onOpenBrowser,
                         modifier = Modifier
                             .offset {
                                 IntOffset(
@@ -846,44 +846,28 @@ fun ChatScreen(
                                 )
                             }
                             .pointerInput(maxXPx, maxYPx) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    var dragDistance = 0f
-                                    var lastPosition = down.position
-                                    var dragging = false
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            if (!dragging) {
-                                                onOpenBrowser()
-                                            } else {
-                                                val endOffset = fabOffset ?: currentFabOffset
-                                                val snappedX = if (
-                                                    endOffset.x + fabSizePx / 2f <
-                                                    (maxXPx + fabSizePx) / 2f
-                                                ) {
-                                                    marginPx
-                                                } else {
-                                                    maxXPx
-                                                }
-                                                fabOffset = Offset(snappedX, endOffset.y)
-                                            }
-                                            break
-                                        }
-                                        val delta = change.position - lastPosition
-                                        lastPosition = change.position
-                                        dragDistance += delta.getDistance()
-                                        if (dragDistance > viewConfiguration.touchSlop) dragging = true
-                                        if (dragging) {
-                                            change.consume()
-                                            val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
-                                            fabOffset = Offset(
-                                                (baseOffset.x + delta.x).coerceIn(marginPx, maxXPx),
-                                                (baseOffset.y + delta.y).coerceIn(marginPx, maxYPx),
-                                            )
-                                        }
+                                fun snapToEdge() {
+                                    val endOffset = fabOffset ?: Offset(maxXPx, maxYPx)
+                                    val snappedX = if (
+                                        endOffset.x + fabSizePx / 2f <
+                                        (maxXPx + fabSizePx) / 2f
+                                    ) {
+                                        marginPx
+                                    } else {
+                                        maxXPx
                                     }
+                                    fabOffset = Offset(snappedX, endOffset.y)
+                                }
+                                detectDragGestures(
+                                    onDragEnd = { snapToEdge() },
+                                    onDragCancel = { snapToEdge() },
+                                ) { change, drag ->
+                                    change.consume()
+                                    val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
+                                    fabOffset = Offset(
+                                        (baseOffset.x + drag.x).coerceIn(marginPx, maxXPx),
+                                        (baseOffset.y + drag.y).coerceIn(marginPx, maxYPx),
+                                    )
                                 }
                             },
                     )
