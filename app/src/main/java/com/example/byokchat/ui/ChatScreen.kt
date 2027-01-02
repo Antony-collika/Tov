@@ -15,7 +15,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -469,8 +471,15 @@ fun ChatScreen(
             } else {
                 TovTopBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    titleFontSize = 18.sp,
                     title = {
-                        Text(displayTitle(conv?.title ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                        Text(
+                            displayTitle(conv?.title ?: ""),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = (screenWidthDp * 0.6f).dp),
+                        )
                     },
                     navigationIcon = {
                         IconButton(onClick = onOpenDrawer) {
@@ -483,10 +492,11 @@ fun ChatScreen(
                     },
                     actions = {
                         IconButton(onClick = onNewChat) {
-                            TovLineIconView(
-                                TovLineIcon.Pencil,
-                                "New chat",
-                                MaterialTheme.colorScheme.onSurface,
+                            Icon(
+                                androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_new_chat),
+                                contentDescription = "New chat",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                         Box {
@@ -505,7 +515,8 @@ fun ChatScreen(
                                 ) {
                                     if (!showContextEngine) {
                                         TovMenuRow(
-                                            icon = TovLineIcon.History,
+                                            icon = null,
+                                            drawableRes = com.example.byokchat.R.drawable.ic_history,
                                             label = "History",
                                             onClick = {
                                                 showMenu = false
@@ -528,7 +539,8 @@ fun ChatScreen(
                                         )
                                         TovMenuDivider()
                                         TovMenuRow(
-                                            icon = TovLineIcon.Gear,
+                                            icon = null,
+                                            drawableRes = com.example.byokchat.R.drawable.ic_settings_gear,
                                             label = "Settings",
                                             onClick = {
                                                 showMenu = false
@@ -811,7 +823,6 @@ fun ChatScreen(
                     val maxYPx = (with(density) { maxHeight.toPx() } - fabSizePx - marginPx)
                         .coerceAtLeast(marginPx)
                     var fabOffset by remember { mutableStateOf<Offset?>(null) }
-                    var fabDragDistance by remember { mutableFloatStateOf(0f) }
                     val currentFabOffset = fabOffset?.let {
                         Offset(it.x.coerceIn(marginPx, maxXPx), it.y.coerceIn(marginPx, maxYPx))
                     } ?: Offset(maxXPx, maxYPx)
@@ -825,35 +836,44 @@ fun ChatScreen(
                                 )
                             }
                             .pointerInput(maxXPx, maxYPx) {
-                                detectDragGestures(
-                                    onDragStart = { fabDragDistance = 0f },
-                                    onDragEnd = {
-                                        if (fabDragDistance < 12f) {
-                                            onOpenBrowser()
-                                        } else {
-                                            val endOffset = fabOffset ?: currentFabOffset
-                                            val snappedX = if (
-                                                endOffset.x + fabSizePx / 2f <
-                                                (maxXPx + fabSizePx) / 2f
-                                            ) {
-                                                marginPx
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var dragDistance = 0f
+                                    var lastPosition = down.position
+                                    var dragging = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (!dragging) {
+                                                onOpenBrowser()
                                             } else {
-                                                maxXPx
+                                                val endOffset = fabOffset ?: currentFabOffset
+                                                val snappedX = if (
+                                                    endOffset.x + fabSizePx / 2f <
+                                                    (maxXPx + fabSizePx) / 2f
+                                                ) {
+                                                    marginPx
+                                                } else {
+                                                    maxXPx
+                                                }
+                                                fabOffset = Offset(snappedX, endOffset.y)
                                             }
-                                            fabOffset = Offset(snappedX, endOffset.y)
+                                            break
                                         }
-                                    },
-                                    onDragCancel = { fabDragDistance = 0f },
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    fabDragDistance += dragAmount.getDistance()
-                                    val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
-                                    fabOffset = Offset(
-                                        (baseOffset.x + dragAmount.x)
-                                            .coerceIn(marginPx, maxXPx),
-                                        (baseOffset.y + dragAmount.y)
-                                            .coerceIn(marginPx, maxYPx),
-                                    )
+                                        val delta = change.position - lastPosition
+                                        lastPosition = change.position
+                                        dragDistance += delta.getDistance()
+                                        if (dragDistance > viewConfiguration.touchSlop) dragging = true
+                                        if (dragging) {
+                                            change.consume()
+                                            val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
+                                            fabOffset = Offset(
+                                                (baseOffset.x + delta.x).coerceIn(marginPx, maxXPx),
+                                                (baseOffset.y + delta.y).coerceIn(marginPx, maxYPx),
+                                            )
+                                        }
+                                    }
                                 }
                             },
                     )

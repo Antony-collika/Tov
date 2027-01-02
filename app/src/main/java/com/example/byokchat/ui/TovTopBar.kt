@@ -22,12 +22,13 @@ fun TovTopBar(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     colors: TopAppBarColors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+    titleFontSize: androidx.compose.ui.unit.TextUnit = 20.sp,
 ) {
     TopAppBar(
         title = {
             ProvideTextStyle(
                 value = TextStyle(
-                    fontSize = 20.sp,
+                    fontSize = titleFontSize,
                     fontWeight = FontWeight.SemiBold,
                 ),
             ) { title() }

@@ -192,7 +192,6 @@ internal fun InputBar(
                                         TovMenuRow(
                                             icon = TovLineIcon.People,
                                             label = "Sub-agents",
-                                            description = "Talk to a member directly",
                                             showChevron = true,
                                             onClick = { attachSubAgents = true },
                                         )

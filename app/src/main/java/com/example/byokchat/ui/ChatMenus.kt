@@ -196,10 +196,10 @@ internal fun TovLineIconView(
 }
 
 internal object ChatMenuTokens {
-    val shape = RoundedCornerShape(26.dp)
-    val width = 308.dp
-    val rowMinHeight = 58.dp
-    val horizontalPadding = 20.dp
+    val shape = RoundedCornerShape(20.dp)
+    val width = 232.dp
+    val rowMinHeight = 50.dp
+    val horizontalPadding = 18.dp
 }
 
 @Composable
@@ -221,11 +221,11 @@ internal fun TovMenuPopup(
             contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = 14.dp,
             tonalElevation = 0.dp,
-            modifier = Modifier.widthIn(min = 272.dp, max = ChatMenuTokens.width),
+            modifier = Modifier.widthIn(min = 200.dp, max = ChatMenuTokens.width),
         ) {
             Column(
                 Modifier
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 8.dp)
                     .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
@@ -239,9 +239,10 @@ internal fun TovMenuPopup(
 internal fun TovMenuRow(
     icon: TovLineIcon?,
     label: String,
+    drawableRes: Int? = null,
     description: String? = null,
     showChevron: Boolean = false,
-    iconInCircle: Boolean = true,
+    iconInCircle: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -262,7 +263,14 @@ internal fun TovMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (icon != null) {
+        if (drawableRes != null) {
+            androidx.compose.material3.Icon(
+                androidx.compose.ui.res.painterResource(drawableRes),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        } else if (icon != null) {
             if (iconInCircle) {
                 Box(
                     Modifier
@@ -274,14 +282,14 @@ internal fun TovMenuRow(
                     TovLineIconView(icon, null, colors.onPrimaryContainer, Modifier.size(22.dp))
                 }
             } else {
-                TovLineIconView(icon, null, colors.primary, Modifier.size(24.dp))
+                TovLineIconView(icon, null, colors.primary, Modifier.size(22.dp))
             }
         }
         Column(Modifier.weight(1f)) {
             Text(
                 label,
-                fontSize = 16.5.sp,
-                lineHeight = 21.sp,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
                 fontWeight = if (description == null) FontWeight.Normal else FontWeight.SemiBold,
                 color = colors.onSurface,
                 maxLines = 2,
@@ -290,8 +298,8 @@ internal fun TovMenuRow(
             if (description != null) {
                 Text(
                     description,
-                    fontSize = 13.5.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
                     color = colors.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -356,21 +364,21 @@ internal fun TovMenuAgentRow(name: String, role: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 62.dp)
+            .heightIn(min = 56.dp)
             .padding(horizontal = ChatMenuTokens.horizontalPadding, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
             Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(colors.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 name.trim().firstOrNull()?.uppercase() ?: "?",
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.onPrimaryContainer,
             )
@@ -378,8 +386,8 @@ internal fun TovMenuAgentRow(name: String, role: String) {
         Column(Modifier.weight(1f)) {
             Text(
                 name,
-                fontSize = 16.5.sp,
-                lineHeight = 21.sp,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
                 maxLines = 1,
@@ -388,8 +396,8 @@ internal fun TovMenuAgentRow(name: String, role: String) {
             if (role.isNotBlank()) {
                 Text(
                     role,
-                    fontSize = 13.5.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
                     color = colors.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,

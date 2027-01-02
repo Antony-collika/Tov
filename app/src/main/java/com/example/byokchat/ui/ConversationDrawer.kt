@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
@@ -321,13 +320,13 @@ fun ConversationDrawerContent(
                             label = "All chats ${conversations.size}",
                             selected = filter == ConversationFilter.ALL,
                             onClick = { filter = ConversationFilter.ALL },
-                            icon = { tint -> ChatBubbleIcon(Modifier.size(18.dp), bubbleColor = tint) },
+                            icon = { tint -> Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_message), contentDescription = null, tint = tint, modifier = Modifier.size(18.dp)) },
                         )
                         FilterChip(
                             label = "Pinned $pinnedCount",
                             selected = filter == ConversationFilter.PINNED,
                             onClick = { filter = ConversationFilter.PINNED },
-                            icon = { tint -> Icon(Icons.Default.PushPin, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp)) },
+                            icon = { tint -> Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_pin), contentDescription = null, tint = tint, modifier = Modifier.size(18.dp)) },
                         )
                     }
                 }
@@ -437,7 +436,7 @@ fun ConversationDrawerContent(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_new_chat), contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(
                         "New Chat",
                         fontSize = 15.sp,
@@ -484,31 +483,6 @@ internal fun ChatBubbleIcon(
             lineTo(w * 0.78f, bodyHeight - stroke * 1.4f)
         }
         drawPath(tail, bubbleColor, style = Stroke(width = stroke, join = StrokeJoin.Round, cap = StrokeCap.Round))
-    }
-}
-
-@Composable
-private fun PinIcon(
-    modifier: Modifier = Modifier,
-    pinColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = size.minDimension * 0.075f
-        drawCircle(
-            color = pinColor,
-            radius = w * 0.17f,
-            center = Offset(w * 0.62f, h * 0.22f),
-            style = Stroke(width = stroke),
-        )
-        val shaft = Path().apply {
-            moveTo(w * 0.50f, h * 0.34f)
-            lineTo(w * 0.28f, h * 0.86f)
-            moveTo(w * 0.72f, h * 0.32f)
-            lineTo(w * 0.40f, h * 0.86f)
-        }
-        drawPath(shaft, pinColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
     }
 }
 
@@ -590,11 +564,11 @@ private fun ConversationRow(
             if (selecting) {
                 Checkbox(checked = checked, onCheckedChange = null)
             } else if (pinned) {
-                PinIcon(Modifier.size(24.dp))
+                Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_pin), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
             } else if (iconEmoji != null) {
                 Text(iconEmoji, fontSize = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.size(24.dp))
             } else {
-                ChatBubbleIcon(Modifier.size(24.dp))
+                Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_message), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
             }
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
                 Text(
