@@ -16,6 +16,7 @@ internal fun WebViewDriver.applyKeyboardFocusability(wv: WebView) {
             touchLocked = agentWebSessionTouchLocked,
             parkedForPlayback = parkedForPlayback,
             previewHosted = previewHosted,
+            previewInteractive = previewInteractive,
         )
     ) {
         if (!wv.isFocusable || !wv.isFocusableInTouchMode) {
@@ -40,7 +41,7 @@ internal fun WebViewDriver.setAgentWebSessionTouchLockedImpl(locked: Boolean) {
 
 internal fun WebViewDriver.onUserWebTouch(event: MotionEvent) {
     val wv = webView ?: return
-    if (previewHosted) {
+    if (previewHosted && !previewInteractive) {
         applyKeyboardFocusability(wv)
         return
     }

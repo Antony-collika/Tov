@@ -6,7 +6,104 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
-import kotlinx.coroutines.sync.withLock
+
+enum class BrowserPreviewStatus { WORKING, DONE, STOPPED }
+
+data class BrowserPreviewTask(
+    val conversationId: String,
+    val runKey: String,
+    val agentId: String?,
+    val agentName: String,
+    val turnId: String,
+    val tabId: String?,
+    val status: BrowserPreviewStatus,
+    val anchorMessageId: String? = null,
+    val lastUrl: String = "",
+)
+
+internal fun BrowserSession.noteLiveBrowserTaskForPreview(
+    live: LiveBrowserTask,
+) {
+    val current = _browserPreviewTask.value
+    val sameTask = current != null &&
+        current.runKey == live.runKey &&
+        current.conversationId == live.conversationId
+    val tabId = live.tabId ?: agentTabIdInternal
+        ?: current?.takeIf { sameTask }?.tabId
+    val next = BrowserPreviewTask(
+        conversationId = live.conversationId,
+        runKey = live.runKey,
+        agentId = live.agentId,
+        agentName = live.agentName,
+        turnId = live.turnId,
+        tabId = tabId,
+        status = BrowserPreviewStatus.WORKING,
+        anchorMessageId = current?.takeIf { sameTask }?.anchorMessageId,
+        lastUrl = tabId?.let { tabsMap[it]?.url }
+            ?.takeIf { it.isNotBlank() }
+            ?: current?.takeIf { sameTask }?.lastUrl.orEmpty(),
+    )
+    if (next != current) _browserPreviewTask.value = next
+}
+
+internal fun BrowserSession.syncBrowserPreviewFromTabs() {
+    val current = _browserPreviewTask.value ?: return
+    val live = _liveBrowserTask.value
+    val tabId = when {
+        current.status == BrowserPreviewStatus.WORKING &&
+            live != null && live.runKey == current.runKey ->
+            live.tabId ?: agentTabIdInternal ?: current.tabId
+        else -> current.tabId
+    }
+    val url = tabId?.let { tabsMap[it]?.url }
+        ?.takeIf { it.isNotBlank() } ?: current.lastUrl
+    val next = current.copy(tabId = tabId, lastUrl = url)
+    if (next != current) _browserPreviewTask.value = next
+}
+
+internal fun BrowserSession.finishBrowserPreview(kind: AgentRunEnd) {
+    val current = _browserPreviewTask.value ?: return
+    if (current.status != BrowserPreviewStatus.WORKING) return
+    val live = _liveBrowserTask.value
+    if (live != null && live.runKey != current.runKey) return
+    val tabId = live?.tabId ?: agentTabIdInternal ?: current.tabId
+    _browserPreviewTask.value = current.copy(
+        tabId = tabId,
+        status = if (kind == AgentRunEnd.USER_STOP) {
+            BrowserPreviewStatus.STOPPED
+        } else {
+            BrowserPreviewStatus.DONE
+        },
+        lastUrl = tabId?.let { tabsMap[it]?.url }
+            ?.takeIf { it.isNotBlank() } ?: current.lastUrl,
+    )
+}
+
+fun BrowserSession.closeBrowserPreview(runKey: String) {
+    if (_browserPreviewTask.value?.runKey == runKey) {
+        _browserPreviewTask.value = null
+    }
+}
+
+fun BrowserSession.setBrowserPreviewAnchor(
+    runKey: String,
+    messageId: String?,
+) {
+    val current = _browserPreviewTask.value ?: return
+    if (current.runKey != runKey) return
+    if (current.anchorMessageId == messageId) return
+    _browserPreviewTask.value = current.copy(anchorMessageId = messageId)
+}
+
+fun BrowserSession.setBrowserPreviewInteractive(
+    tabId: String,
+    interactive: Boolean,
+) {
+    val driver = drivers[tabId] as? WebViewDriver ?: return
+    if (driver.previewInteractive == interactive) return
+    driver.previewInteractive = interactive
+    driver.webViewOrNull()?.let { driver.applyKeyboardFocusability(it) }
+}
 
 fun BrowserSession.attachAgentPreview(
     host: FrameLayout,
@@ -90,6 +187,7 @@ fun BrowserSession.detachAgentPreview(host: FrameLayout, tabId: String) {
     if (wv.parent !== host) return
     host.removeView(wv)
     driver.previewHosted = false
+    driver.previewInteractive = false
     Handler(Looper.getMainLooper()).post {
         if (wv.parent != null || driver.virtualHosted) {
             return@post
@@ -118,6 +216,7 @@ fun BrowserSession.noteWebViewInBrowser(view: WebView) {
         .firstOrNull { it.webViewOrNull() === view } ?: return
     if (!driver.previewHosted) return
     driver.previewHosted = false
+    driver.previewInteractive = false
     driver.applyKeyboardFocusability(view)
 }
 
@@ -132,25 +231,3 @@ fun BrowserSession.showAgentTabInBrowser(tabId: String) {
         persistSession()
     }
 }
-
-suspend fun BrowserSession.browserPreviewFinalCapture(tabId: String): ByteArray? =
-    screenshotMutex.withLock {
-        val tab = tabsMap[tabId] ?: return@withLock null
-        if (!isAgentVisible(tab)) return@withLock null
-        if (tab.url.isBlank() || tab.url == "about:blank") return@withLock null
-        val driver = driverFor(tab)
-        val presentation = runCatching { driver.presentation() }
-            .getOrDefault(BrowserPresentation.DETACHED)
-        val shot = if (presentation.isShownFrame) {
-            withPageOverlaysHidden {
-                driver.screenshotChecked(
-                    allowRedraw = false,
-                    drawGrid = false,
-                    maskSensitiveFields = false,
-                )
-            }
-        } else {
-            driver.screenshotVirtual(maskSensitiveFields = false, drawGrid = false)
-        }
-        shot.bytes
-    }

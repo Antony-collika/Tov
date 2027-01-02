@@ -824,6 +824,7 @@ internal fun BrowserSession.syncLiveTaskTab() {
     if (live.tabId != agentTabIdInternal) {
         _liveBrowserTask.value = live.copy(tabId = agentTabIdInternal)
     }
+    _liveBrowserTask.value?.let { noteLiveBrowserTaskForPreview(it) }
 }
 
 fun BrowserSession.enqueueDirectOrder(
@@ -1115,6 +1116,7 @@ suspend fun BrowserSession.beginAgentRun(
             agentName = agentName,
             tabId = agentTabIdInternal,
         )
+        _liveBrowserTask.value?.let { noteLiveBrowserTaskForPreview(it) }
     }
     return null
 }
@@ -1579,6 +1581,7 @@ fun BrowserSession.endAgentRun(runKey: String?, kind: AgentRunEnd) {
 }
 
 internal fun BrowserSession.closeBrowserTask(kind: AgentRunEnd) {
+    finishBrowserPreview(kind)
     lastTaskEndKind = kind
     _lastTaskFinishedAt.value =
         if (kind == AgentRunEnd.NORMAL) System.currentTimeMillis() else null

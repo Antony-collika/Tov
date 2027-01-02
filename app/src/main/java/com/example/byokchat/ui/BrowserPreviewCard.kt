@@ -1,12 +1,8 @@
 package com.example.byokchat.ui
 
-import android.graphics.BitmapFactory
-import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,70 +42,111 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.byokchat.browser.BrowserPreviewStatus
+import com.example.byokchat.browser.BrowserPreviewTask
 import com.example.byokchat.browser.BrowserSession
+import com.example.byokchat.browser.TabInfo
 import com.example.byokchat.browser.attachAgentPreview
 import com.example.byokchat.browser.detachAgentPreview
+import com.example.byokchat.browser.setBrowserPreviewInteractive
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.delay
 
 internal val BROWSER_PREVIEW_HEIGHT = 360.dp
 
-internal enum class BrowserPreviewStatus { WORKING, DONE, STOPPED }
+internal fun browserPreviewStatusLabel(
+    status: BrowserPreviewStatus,
+): String = when (status) {
+    BrowserPreviewStatus.WORKING -> "LIVE"
+    BrowserPreviewStatus.DONE -> "DONE"
+    BrowserPreviewStatus.STOPPED -> "Stopped"
+}
 
-internal data class BrowserPreviewState(
-    val turnId: String,
-    val tabId: String,
-    val url: String,
-    val progress: Int,
-    val loading: Boolean,
-    val status: BrowserPreviewStatus,
-    val finalBytes: ByteArray? = null,
-)
+internal fun browserPreviewNearBottom(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+    thresholdPx: Int,
+): Boolean = firstVisibleItemIndex == 0 &&
+    firstVisibleItemScrollOffsetPx <= thresholdPx
 
-internal fun browserPreviewTurnActive(
-    generating: Boolean,
-    subAgentsRunning: Boolean,
-    browserTaskActive: Boolean,
-): Boolean = generating || subAgentsRunning || browserTaskActive
+internal fun browserPreviewShowScrollArrow(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffsetPx: Int,
+    thresholdPx: Int,
+): Boolean = firstVisibleItemIndex > 0 ||
+    firstVisibleItemScrollOffsetPx > thresholdPx
 
-internal fun browserPreviewFinalStatus(stopRequested: Boolean): BrowserPreviewStatus =
-    if (stopRequested) BrowserPreviewStatus.STOPPED else BrowserPreviewStatus.DONE
+internal fun browserPreviewShouldMoveAnchor(
+    anchorMessageId: String?,
+    latestAssistantMessageId: String?,
+    followNewest: Boolean,
+    nearBottom: Boolean,
+    pendingSendMove: Boolean,
+    anchorVisible: Boolean,
+): Boolean = latestAssistantMessageId != null &&
+    latestAssistantMessageId != anchorMessageId &&
+    (!anchorVisible || followNewest || nearBottom || pendingSendMove)
 
-internal fun browserPreviewStatusLabel(status: BrowserPreviewStatus): String =
-    when (status) {
-        BrowserPreviewStatus.WORKING -> "LIVE"
-        BrowserPreviewStatus.DONE -> "DONE"
-        BrowserPreviewStatus.STOPPED -> "Stopped"
-    }
+internal fun browserFabPushedUpY(
+    fabX: Float,
+    fabY: Float,
+    fabSizePx: Float,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    arrowSizePx: Float,
+    arrowEndMarginPx: Float,
+    arrowBottomMarginPx: Float,
+    gapPx: Float,
+): Float? {
+    val arrowLeft = containerWidthPx - arrowEndMarginPx - arrowSizePx
+    val arrowTop = containerHeightPx - arrowBottomMarginPx - arrowSizePx
+    val overlaps = fabX + fabSizePx > arrowLeft &&
+        fabX < containerWidthPx - arrowEndMarginPx &&
+        fabY + fabSizePx > arrowTop &&
+        fabY < containerHeightPx - arrowBottomMarginPx
+    if (!overlaps) return null
+    return (arrowTop - gapPx - fabSizePx).coerceAtLeast(0f)
+}
 
 @Composable
 internal fun BrowserPreviewCard(
     session: BrowserSession,
-    state: BrowserPreviewState,
-    liveEnabled: Boolean = true,
+    task: BrowserPreviewTask,
+    tab: TabInfo?,
     onExpand: () -> Unit,
     onStop: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val overlaysHidden by session.pageOverlaysHiddenForScreenshot.collectAsState()
-    val bitmap = remember(state.finalBytes) {
-        state.finalBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    val overlaysHidden by session.pageOverlaysHiddenForScreenshot
+        .collectAsState()
+    val working = task.status == BrowserPreviewStatus.WORKING
+    var tick by remember {
+        mutableIntStateOf(AgentStatus.tickAt(System.currentTimeMillis()))
     }
-    var tick by remember { mutableIntStateOf(AgentStatus.tickAt(System.currentTimeMillis())) }
-    LaunchedEffect(state.status) {
-        while (state.status == BrowserPreviewStatus.WORKING) {
+    LaunchedEffect(task.status) {
+        while (task.status == BrowserPreviewStatus.WORKING) {
             delay(AgentStatus.ROTATION_MS)
             tick = AgentStatus.tickAt(System.currentTimeMillis())
+        }
+    }
+    DisposableEffect(session, task.tabId, task.status) {
+        val tabId = task.tabId
+        if (tabId != null) {
+            session.setBrowserPreviewInteractive(tabId, !working)
+        }
+        onDispose {
+            if (tabId != null && !working) {
+                session.setBrowserPreviewInteractive(tabId, false)
+            }
         }
     }
     Surface(
@@ -118,23 +157,30 @@ internal fun BrowserPreviewCard(
     ) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TovLineIconView(TovLineIcon.Globe, null, colors.primary, Modifier.size(20.dp))
+                TovLineIconView(
+                    TovLineIcon.Globe,
+                    null,
+                    colors.primary,
+                    Modifier.size(20.dp),
+                )
                 Surface(
                     color = colors.surfaceContainerHigh,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        previewAddress(state.url),
+                        previewAddress(tab?.url ?: task.lastUrl),
                         fontSize = 13.sp,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
                 Row(
@@ -143,36 +189,51 @@ internal fun BrowserPreviewCard(
                 ) {
                     Box(
                         Modifier.size(8.dp).clip(CircleShape).background(
-                            when (state.status) {
-                                BrowserPreviewStatus.DONE -> TovColors.SemanticSuccess
+                            when (task.status) {
+                                BrowserPreviewStatus.DONE ->
+                                    TovColors.SemanticSuccess
                                 BrowserPreviewStatus.STOPPED,
-                                BrowserPreviewStatus.WORKING -> TovColors.SemanticError
+                                BrowserPreviewStatus.WORKING ->
+                                    TovColors.SemanticError
                             },
                         ),
                     )
                     Text(
-                        browserPreviewStatusLabel(state.status),
+                        browserPreviewStatusLabel(task.status),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = when (state.status) {
-                            BrowserPreviewStatus.DONE -> TovColors.SemanticSuccess
+                        color = when (task.status) {
+                            BrowserPreviewStatus.DONE ->
+                                TovColors.SemanticSuccess
                             BrowserPreviewStatus.STOPPED,
-                            BrowserPreviewStatus.WORKING -> TovColors.SemanticError
+                            BrowserPreviewStatus.WORKING ->
+                                TovColors.SemanticError
                         },
                     )
                 }
-                IconButton(onClick = onExpand, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        Icons.Default.OpenInFull,
-                        contentDescription = "Open in browser",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp),
-                    )
+                if (working) {
+                    IconButton(onClick = onExpand, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.OpenInFull,
+                            contentDescription = "Open in browser",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                } else {
+                    IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Close preview",
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
-            if (state.status == BrowserPreviewStatus.WORKING && state.loading && state.progress in 1..99) {
+            if (tab?.loading == true && tab.progress in 1..99) {
                 LinearProgressIndicator(
-                    progress = { state.progress / 100f },
+                    progress = { tab.progress / 100f },
                     modifier = Modifier.fillMaxWidth().height(3.dp),
                     color = colors.primary,
                     trackColor = colors.surfaceContainerHigh,
@@ -180,15 +241,15 @@ internal fun BrowserPreviewCard(
             } else {
                 HorizontalDivider(color = colors.primary, thickness = 3.dp)
             }
-            if (state.status == BrowserPreviewStatus.WORKING) {
-                Box(
-                    Modifier.fillMaxWidth().weight(1f)
-                        .background(colors.surfaceContainerLow),
-                ) {
-                    key(state.tabId) {
-                        var frameReady by remember { mutableStateOf(false) }
-                        val attachListener = remember {
-                            mutableStateOf<Pair<WebView, View.OnAttachStateChangeListener>?>(null)
+            Box(
+                Modifier.fillMaxWidth().weight(1f)
+                    .background(colors.surfaceContainerLow),
+            ) {
+                val tabId = task.tabId
+                if (tabId != null) {
+                    key(tabId) {
+                        var frameReady by remember(tabId) {
+                            mutableStateOf(false)
                         }
                         AndroidView(
                             factory = { factoryContext ->
@@ -199,49 +260,14 @@ internal fun BrowserPreviewCard(
                                     )
                                     clipChildren = true
                                     clipToPadding = true
-                                    val host = this
-                                    val wv = if (liveEnabled) {
-                                        session.attachAgentPreview(
-                                            host,
-                                            state.tabId,
-                                        ) { frameReady = true }
-                                    } else {
-                                        null
-                                    }
-                                    if (wv != null) {
-                                        val listener =
-                                            object : View.OnAttachStateChangeListener {
-                                                override fun onViewAttachedToWindow(v: View) {
-                                                    if (wv.parent === host) {
-                                                        session.attachAgentPreview(
-                                                            host,
-                                                            state.tabId,
-                                                        ) { frameReady = true }
-                                                    }
-                                                }
-
-                                                override fun onViewDetachedFromWindow(v: View) {
-                                                    frameReady = false
-                                                }
-                                            }
-                                        wv.addOnAttachStateChangeListener(listener)
-                                        attachListener.value = wv to listener
-                                    }
-                                }
-                            },
-                            update = { host ->
-                                if (liveEnabled && host.childCount == 0) {
-                                    session.attachAgentPreview(host, state.tabId) {
-                                        frameReady = true
-                                    }
+                                    session.attachAgentPreview(
+                                        this,
+                                        tabId,
+                                    ) { frameReady = true }
                                 }
                             },
                             onRelease = { host ->
-                                attachListener.value?.let { (wv, listener) ->
-                                    wv.removeOnAttachStateChangeListener(listener)
-                                }
-                                attachListener.value = null
-                                session.detachAgentPreview(host, state.tabId)
+                                session.detachAgentPreview(host, tabId)
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -254,8 +280,26 @@ internal fun BrowserPreviewCard(
                                 CircularProgressIndicator(Modifier.size(28.dp))
                             }
                         }
-                        Box(
-                            Modifier.fillMaxSize().pointerInput(state.tabId) {
+                    }
+                } else if (!overlaysHidden) {
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(28.dp))
+                    }
+                }
+                if (working) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(
+                                if (overlaysHidden) {
+                                    colors.surface.copy(alpha = 0f)
+                                } else {
+                                    colors.surface.copy(alpha = 0.18f)
+                                },
+                            )
+                            .pointerInput(task.runKey) {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent(
@@ -265,35 +309,18 @@ internal fun BrowserPreviewCard(
                                     }
                                 }
                             },
-                        )
-                    }
-                }
-            } else if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "Browser preview",
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                )
-            } else {
-                Box(
-                    Modifier.fillMaxWidth().weight(1f)
-                        .background(colors.surfaceContainerLow),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(Modifier.size(28.dp))
+                    )
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
-            when (state.status) {
+            when (task.status) {
                 BrowserPreviewStatus.DONE -> Box(
                     Modifier.fillMaxWidth().height(52.dp)
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        "Done — tap expand to open this page in the browser",
+                        "Done",
                         fontSize = 13.sp,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
@@ -306,7 +333,7 @@ internal fun BrowserPreviewCard(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        "Stopped — tap expand to open this page in the browser",
+                        "Stopped",
                         fontSize = 13.sp,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
@@ -314,11 +341,15 @@ internal fun BrowserPreviewCard(
                     )
                 }
                 BrowserPreviewStatus.WORKING -> Row(
-                    Modifier.fillMaxWidth().height(52.dp).padding(start = 14.dp),
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .padding(start = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(
+                        Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
                     Text(
                         AgentStatus.wordAt(AgentStatusMode.WORKING_WEB, tick),
                         fontSize = 13.sp,
@@ -335,7 +366,7 @@ internal fun BrowserPreviewCard(
                             color = TovColors.SemanticError,
                         )
                     }
-                    Spacer(Modifier.width(72.dp))
+                    Spacer(Modifier.width(56.dp))
                 }
             }
         }
@@ -343,6 +374,7 @@ internal fun BrowserPreviewCard(
 }
 
 private fun previewAddress(url: String): String {
+    if (url.isBlank() || url == "about:blank") return "Browser"
     val withoutScheme = url.substringAfter("://", url)
     return withoutScheme.removePrefix("www.").trimEnd('/')
 }

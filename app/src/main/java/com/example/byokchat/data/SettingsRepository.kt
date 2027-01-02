@@ -222,7 +222,8 @@ class SettingsRepository(context: Context) {
     val browserFabOnLeft: StateFlow<Boolean> = _browserFabOnLeft.asStateFlow()
 
     private val _browserFabYFraction = MutableStateFlow(
-        plain.getFloat("browser_fab_y_fraction", 1f).coerceIn(0f, 1f),
+        plain.getFloat("browser_fab_y_fraction", -1f)
+            .let { if (it < 0f) -1f else it.coerceIn(0f, 1f) },
     )
     val browserFabYFraction: StateFlow<Float> = _browserFabYFraction.asStateFlow()
 

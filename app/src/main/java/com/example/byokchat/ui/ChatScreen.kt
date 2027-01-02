@@ -16,11 +16,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,8 +26,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -60,7 +57,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
-import com.example.byokchat.browser.browserPreviewFinalCapture
+import com.example.byokchat.browser.BrowserPreviewStatus
+import com.example.byokchat.browser.BrowserPreviewTask
+import com.example.byokchat.browser.TabInfo
+import com.example.byokchat.browser.closeBrowserPreview
+import com.example.byokchat.browser.setBrowserPreviewAnchor
 import com.example.byokchat.browser.showAgentTabInBrowser
 import com.example.byokchat.browser.stop
 import com.example.byokchat.chat.TurnNumbers
@@ -79,6 +80,35 @@ import kotlin.math.roundToInt
 
 private data class RegenPrompt(val turnId: String, val newText: String?, val later: Int, val onCancel: () -> Unit = {})
 private data class Match(val messageId: String, val occurrence: Int)
+
+private sealed interface ChatRow {
+    val key: String
+    val contentType: String
+}
+
+private data class MessageRow(
+    val message: MessageEntity,
+    val part: AssistantMessagePart,
+) : ChatRow {
+    override val key: String
+        get() = if (part == AssistantMessagePart.TAIL) {
+            message.id + ":tail"
+        } else {
+            message.id
+        }
+    override val contentType: String
+        get() = message.role + ":" + part.name
+}
+
+private data class PreviewRow(val runKey: String) : ChatRow {
+    override val key: String get() = "browser-preview:$runKey"
+    override val contentType: String get() = "browser-preview"
+}
+
+private val SCROLL_ARROW_SIZE = 40.dp
+private val SCROLL_ARROW_END_MARGIN = 14.dp
+private val SCROLL_ARROW_BOTTOM_MARGIN = 12.dp
+private val BROWSER_FAB_ARROW_GAP = 12.dp
 
 private val WELCOME_PUSH_EXTRA_CLEARANCE = 20.dp
 
@@ -129,152 +159,23 @@ fun ChatScreen(
     val tailTurnId = remember(messages) { messages.maxByOrNull { it.seq }?.turnId }
     val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
-    val subAgentsRunning by vm.subAgentsRunning.collectAsState()
     val browserTaskActive by container.browserSession.taskActive.collectAsState()
+    val liveBrowserTask by container.browserSession.liveBrowserTask.collectAsState()
+    val browserPreviewTask by container.browserSession.browserPreviewTask
+        .collectAsState()
+    val browserPreview = browserPreviewTask?.takeIf {
+        it.conversationId == conversationId
+    }
     val browserTabs by container.browserSession.tabs.collectAsState()
-    val agentTabId by container.browserSession.agentTabId.collectAsState()
+    val previewTabInfo = browserPreview?.tabId?.let { tabId ->
+        browserTabs.firstOrNull { it.id == tabId }
+    }
     val pageOverlaysHidden by container.browserSession
         .pageOverlaysHiddenForScreenshot.collectAsState()
-    val agentTabInfo = browserTabs.firstOrNull { it.id == agentTabId }
-        ?: browserTabs.firstOrNull { it.isAgentActive }
-    val browserOwnership by container.browserSession.ownership.collectAsState()
-    val browserWaitingForUser by container.browserSession.waitingForUser.collectAsState()
-    val agentWorkingWeb = browserGlobeState(
-        taskActive = browserTaskActive,
-        ownership = browserOwnership,
-        waiting = browserWaitingForUser != null,
-        lastFinishedAt = null,
-        now = 0L,
-    ) == BrowserGlobeState.BROWSING
+    val agentWorkingWeb = browserTaskActive || liveBrowserTask != null
     val density = LocalDensity.current
-    val imeBottomPxState = rememberUpdatedState(WindowInsets.ime.getBottom(density))
-    val latestUserTurnId = remember(messages) {
-        messages.filter { it.role == "user" }.maxByOrNull { it.seq }?.turnId
-    }
-    var browserPreview by remember(conversationId) {
-        mutableStateOf<BrowserPreviewState?>(null)
-    }
-    var previewPinned by remember(conversationId) { mutableStateOf(false) }
-    var previewLeaving by remember(conversationId) { mutableStateOf(false) }
-    var previewPinImePx by remember(conversationId) { mutableIntStateOf(0) }
-    var previewStopRequestedTurnId by remember(conversationId) {
-        mutableStateOf<String?>(null)
-    }
-    var previewPlaceholderWindowY by remember(conversationId) {
-        mutableFloatStateOf(Float.NaN)
-    }
-    var previewListWindowY by remember(conversationId) {
-        mutableFloatStateOf(Float.NaN)
-    }
-    val previewPinTopPx = with(density) { 12.dp.toPx() } -
-        (imeBottomPxState.value - previewPinImePx)
-    val previewPinTopPxState = rememberUpdatedState(previewPinTopPx)
-    val previewTurnActive = browserPreviewTurnActive(
-        generating = generating,
-        subAgentsRunning = subAgentsRunning,
-        browserTaskActive = browserTaskActive,
-    )
-    fun stopPreview() {
-        val current = browserPreview
-        if (current != null && current.status == BrowserPreviewStatus.WORKING) {
-            previewStopRequestedTurnId = current.turnId
-        } else if (current == null && agentWorkingWeb) {
-            previewStopRequestedTurnId = latestUserTurnId ?: tailTurnId
-        }
-        vm.stop()
-    }
-    LaunchedEffect(latestUserTurnId) {
-        val current = browserPreview
-        if (current != null && latestUserTurnId != null && current.turnId != latestUserTurnId) {
-            browserPreview = null
-            previewPinned = false
-            previewStopRequestedTurnId = null
-        }
-    }
-    fun expandPreview() {
-        previewLeaving = true
-        browserPreview?.let {
-            container.browserSession.showAgentTabInBrowser(it.tabId)
-        }
-        onOpenBrowser()
-    }
     fun openBrowserFromChat() {
-        previewLeaving = true
         onOpenBrowser()
-    }
-    LaunchedEffect(previewLeaving) {
-        if (previewLeaving) {
-            kotlinx.coroutines.delay(600L)
-            previewLeaving = false
-        }
-    }
-    LaunchedEffect(agentTabInfo) {
-        val tab = agentTabInfo
-        val current = browserPreview
-        if (current != null && current.status == BrowserPreviewStatus.WORKING &&
-            tab != null && tab.id == current.tabId &&
-            tab.url.isNotBlank() && tab.url != "about:blank"
-        ) {
-            browserPreview = current.copy(
-                url = tab.url,
-                progress = tab.progress,
-                loading = tab.loading,
-            )
-        }
-    }
-    LaunchedEffect(
-        previewTurnActive,
-        agentWorkingWeb,
-        tailTurnId,
-        latestUserTurnId,
-        agentTabInfo?.id,
-        agentTabInfo?.url,
-        previewStopRequestedTurnId,
-    ) {
-        val tab = agentTabInfo
-        if (previewTurnActive && agentWorkingWeb && tab != null &&
-            tab.url.isNotBlank() && tab.url != "about:blank"
-        ) {
-            val current = browserPreview
-            val turnId = current
-                ?.takeIf { it.status == BrowserPreviewStatus.WORKING }?.turnId
-                ?: latestUserTurnId ?: tailTurnId
-            if (turnId != null) {
-                if (current == null || current.status != BrowserPreviewStatus.WORKING) {
-                    previewPinned = true
-                    previewPinImePx = imeBottomPxState.value
-                    if (current != null) previewStopRequestedTurnId = null
-                }
-                browserPreview = BrowserPreviewState(
-                    turnId = turnId,
-                    tabId = tab.id,
-                    url = tab.url,
-                    progress = tab.progress,
-                    loading = tab.loading,
-                    status = BrowserPreviewStatus.WORKING,
-                )
-            }
-        } else if (!previewTurnActive) {
-            val current = browserPreview
-            if (current != null && current.status == BrowserPreviewStatus.WORKING) {
-                val finalStatus = browserPreviewFinalStatus(
-                    stopRequested = previewStopRequestedTurnId == current.turnId,
-                )
-                val bytes = runCatching {
-                    container.browserSession.browserPreviewFinalCapture(current.tabId)
-                }.getOrNull()
-                val after = browserPreview
-                if (after != null && after.turnId == current.turnId &&
-                    after.status == BrowserPreviewStatus.WORKING
-                ) {
-                    browserPreview = after.copy(
-                        loading = false,
-                        status = finalStatus,
-                        finalBytes = bytes,
-                    )
-                }
-            }
-        }
     }
     val members by vm.members.collectAsState()
     val servingAgent by vm.servingAgent.collectAsState()
@@ -326,7 +227,25 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
-    val showScrollDown by remember { derivedStateOf { listState.firstVisibleItemIndex > 1 } }
+    val nearBottomThresholdPx = with(density) { 64.dp.roundToPx() }
+    val nearBottom by remember {
+        derivedStateOf {
+            browserPreviewNearBottom(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                nearBottomThresholdPx,
+            )
+        }
+    }
+    val showScrollArrow by remember {
+        derivedStateOf {
+            browserPreviewShowScrollArrow(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                nearBottomThresholdPx,
+            )
+        }
+    }
     var conflictName by remember { mutableStateOf<String?>(null) }
     val pickFolder = rememberFolderPicker(
         onConflict = { conflictName = it },
@@ -496,6 +415,62 @@ fun ChatScreen(
             !isWorkRow || m.id in standaloneAnchors
         }
     }
+    val latestAssistantId = visible.firstOrNull { it.role == "assistant" }?.id
+    val previewAnchorCandidateId = browserPreview?.let { task ->
+        visible.firstOrNull {
+            it.role == "assistant" && it.turnId == task.turnId
+        }?.id ?: latestAssistantId
+    }
+    val previewAnchorVisible = browserPreview?.anchorMessageId?.let { id ->
+        visible.any { it.id == id && it.role == "assistant" }
+    } ?: false
+    val previewAnchorId = browserPreview?.let { task ->
+        task.anchorMessageId?.takeIf { previewAnchorVisible }
+            ?: previewAnchorCandidateId
+    }
+    val chatRows = remember(
+        visible,
+        browserPreview?.runKey,
+        previewAnchorId,
+    ) {
+        buildList {
+            val task = browserPreview
+            if (task != null && previewAnchorId == null) {
+                add(PreviewRow(task.runKey))
+            }
+            visible.forEach { m ->
+                if (m.id == previewAnchorId) {
+                    add(MessageRow(m, AssistantMessagePart.TAIL))
+                    add(MessageRow(m, AssistantMessagePart.HEAD))
+                } else {
+                    add(MessageRow(m, AssistantMessagePart.WHOLE))
+                }
+            }
+        }
+    }
+    val previewContent = remember(browserPreview?.runKey) {
+        movableContentOf { task: BrowserPreviewTask, tab: TabInfo? ->
+            BrowserPreviewCard(
+                session = container.browserSession,
+                task = task,
+                tab = tab,
+                onExpand = {
+                    task.tabId?.let { tabId ->
+                        container.browserSession.showAgentTabInBrowser(tabId)
+                    }
+                    onOpenBrowser()
+                },
+                onStop = {
+                    if (task.status == BrowserPreviewStatus.WORKING) {
+                        container.browserSession.stop()
+                    }
+                },
+                onClose = {
+                    container.browserSession.closeBrowserPreview(task.runKey)
+                },
+            )
+        }
+    }
     val lastAnswerId = remember(chrono) {
         chrono.lastOrNull()?.takeIf { it.role == "assistant" && it.text.isNotEmpty() && it.status == "done" }?.id
     }
@@ -520,7 +495,10 @@ fun ChatScreen(
     }
     LaunchedEffect(currentIdx, matches) {
         val mm = matches.getOrNull(currentIdx) ?: return@LaunchedEffect
-        val idx = visible.indexOfFirst { it.id == mm.messageId }
+        val idx = chatRows.indexOfFirst {
+            it is MessageRow && it.message.id == mm.messageId &&
+                it.part != AssistantMessagePart.TAIL
+        }
         if (idx >= 0) listState.animateScrollToItem(idx)
     }
     LaunchedEffect(searchOpen) { if (searchOpen) runCatching { searchFocus.requestFocus() } }
@@ -528,33 +506,126 @@ fun ChatScreen(
     fun nextMatch() { if (matches.isNotEmpty()) currentIdx = if (currentIdx >= matches.size - 1) 0 else currentIdx + 1 }
     fun prevMatch() { if (matches.isNotEmpty()) currentIdx = if (currentIdx <= 0) matches.size - 1 else currentIdx - 1 }
 
-    var followNewest by remember { mutableStateOf(false) }
+    var followNewest by remember(conversationId) {
+        mutableStateOf(focusMessageId == null && initialQuery == null)
+    }
+    var userDragging by remember(conversationId) { mutableStateOf(false) }
+    var pendingPreviewAnchorMove by remember(conversationId) {
+        mutableStateOf(false)
+    }
+    var assistantIdAtSend by remember(conversationId) {
+        mutableStateOf<String?>(null)
+    }
+    var seenPreviewRunKey by remember(conversationId) {
+        mutableStateOf<String?>(null)
+    }
     val newestId = visible.firstOrNull()?.id
-    LaunchedEffect(newestId) { if (followNewest && newestId != null) listState.animateScrollToItem(0) }
-    LaunchedEffect(generating) { if (!generating) followNewest = false }
+    fun movePreviewAnchorToLatest() {
+        val task = browserPreview ?: return
+        val latest = latestAssistantId ?: return
+        if (task.anchorMessageId != latest) {
+            container.browserSession.setBrowserPreviewAnchor(
+                task.runKey,
+                latest,
+            )
+        }
+    }
+    var previousNewestId by remember(conversationId) {
+        mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(newestId) {
+        val previous = previousNewestId
+        previousNewestId = newestId
+        if (previous != null && previous != newestId &&
+            followNewest && newestId != null
+        ) {
+            listState.animateScrollToItem(0)
+        }
+    }
     LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect {
-            if (it is DragInteraction.Start) {
-                followNewest = false
-                if (previewPinned) {
-                    previewPinned = false
-                    val delta = previewListWindowY + previewPinTopPxState.value -
-                        previewPlaceholderWindowY
-                    if (delta.isFinite() && delta != 0f) {
-                        scope.launch { runCatching { listState.scrollBy(delta) } }
-                    }
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    userDragging = true
+                    followNewest = false
                 }
+                is DragInteraction.Stop,
+                is DragInteraction.Cancel -> userDragging = false
             }
         }
     }
-    LaunchedEffect(previewPinned, browserPreview?.turnId) {
-        if (previewPinned && browserPreview != null) {
-            followNewest = false
+    LaunchedEffect(
+        listState,
+        browserPreview?.runKey,
+        latestAssistantId,
+    ) {
+        snapshotFlow { nearBottom }.collect { isNearBottom ->
+            if (isNearBottom && userDragging) {
+                followNewest = true
+                movePreviewAnchorToLatest()
+            }
+        }
+    }
+    LaunchedEffect(browserPreview?.runKey, previewAnchorId) {
+        val task = browserPreview ?: return@LaunchedEffect
+        val anchor = previewAnchorId ?: return@LaunchedEffect
+        if (task.anchorMessageId != anchor) {
+            container.browserSession.setBrowserPreviewAnchor(
+                task.runKey,
+                anchor,
+            )
+        }
+    }
+    LaunchedEffect(
+        latestAssistantId,
+        followNewest,
+        nearBottom,
+        pendingPreviewAnchorMove,
+        previewAnchorVisible,
+    ) {
+        val task = browserPreview ?: return@LaunchedEffect
+        if (browserPreviewShouldMoveAnchor(
+                anchorMessageId = task.anchorMessageId,
+                latestAssistantMessageId = latestAssistantId,
+                followNewest = followNewest,
+                nearBottom = nearBottom,
+                pendingSendMove = pendingPreviewAnchorMove,
+                anchorVisible = previewAnchorVisible,
+            )
+        ) {
+            movePreviewAnchorToLatest()
+        }
+        if (pendingPreviewAnchorMove &&
+            latestAssistantId != assistantIdAtSend
+        ) {
+            pendingPreviewAnchorMove = false
+        }
+    }
+    LaunchedEffect(
+        browserPreview?.runKey,
+        previewAnchorId,
+        chatRows.size,
+    ) {
+        val task = browserPreview ?: return@LaunchedEffect
+        if (seenPreviewRunKey == task.runKey) return@LaunchedEffect
+        val wasFollowing = followNewest
+        val wasNearBottom = nearBottom
+        seenPreviewRunKey = task.runKey
+        followNewest = false
+        if (wasFollowing || wasNearBottom) {
             withFrameNanos { }
-            val delta = previewListWindowY + previewPinTopPxState.value -
-                previewPlaceholderWindowY
-            if (delta.isFinite() && delta != 0f) {
-                runCatching { listState.scrollBy(delta) }
+            val headIndex = chatRows.indexOfFirst {
+                it is MessageRow &&
+                    it.part == AssistantMessagePart.HEAD &&
+                    it.message.id == previewAnchorId
+            }
+            val targetIndex = if (headIndex >= 0) {
+                headIndex
+            } else {
+                chatRows.indexOfFirst { it is PreviewRow }
+            }
+            if (targetIndex >= 0) {
+                runCatching { listState.scrollToItem(targetIndex, 0) }
             }
         }
     }
@@ -585,11 +656,15 @@ fun ChatScreen(
                 onRemoveImage = vm::removePendingImage,
                 generating = generating,
                 onSend = {
-                    if (!generating && (vm.draft.isNotBlank() || vm.pendingImages.isNotEmpty() || vm.pendingTextFiles.isNotEmpty())) followNewest = true
+                    if (!generating && (vm.draft.isNotBlank() || vm.pendingImages.isNotEmpty() || vm.pendingTextFiles.isNotEmpty())) {
+                        followNewest = true
+                        pendingPreviewAnchorMove = true
+                        assistantIdAtSend = latestAssistantId
+                    }
                     askNotificationPermissionOnce()
                     vm.send()
                 },
-                onStop = { stopPreview() },
+                onStop = { vm.stop() },
                 onPickGallery = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 subAgents = members.filter { it.isAgent && it.enabled },
                 onOpenMembers = onOpenMembers,
@@ -887,8 +962,7 @@ fun ChatScreen(
                 }
             }
             BoxWithConstraints(
-                Modifier.weight(1f).fillMaxWidth().clipToBounds()
-                    .onGloballyPositioned { previewListWindowY = it.positionInWindow().y },
+                Modifier.weight(1f).fillMaxWidth().clipToBounds(),
             ) {
                 EmptyStateBlock(
                     visible = visible.isEmpty() && messagesLoaded,
@@ -907,7 +981,18 @@ fun ChatScreen(
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(visible, key = { it.id }, contentType = { it.role }) { m ->
+                    items(
+                        chatRows,
+                        key = { it.key },
+                        contentType = { it.contentType },
+                    ) { row ->
+                      if (row is PreviewRow) {
+                        browserPreview?.takeIf { it.runKey == row.runKey }
+                            ?.let { task ->
+                                previewContent(task, previewTabInfo)
+                            }
+                      } else if (row is MessageRow) {
+                        val m = row.message
                       Box(
                         Modifier.fillMaxWidth().background(
                             if (m.id == historyHighlightId) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -954,19 +1039,48 @@ fun ChatScreen(
                                 } ?: { onOpenMainConversation() }
                                 AssistantMessage(
                                 m, generating, historyEditingEnabled, m.turnId == tailTurnId, hl, actions,
-                                workSegments = (segmentsByHost[m.id].orEmpty() +
-                                    if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList()),
+                                workSegments = if (
+                                    row.part == AssistantMessagePart.TAIL
+                                ) {
+                                    emptyList()
+                                } else {
+                                    segmentsByHost[m.id].orEmpty() +
+                                        if (m.id in standaloneAnchors) {
+                                            listOfNotNull(segmentsByAnchor[m.id])
+                                        } else {
+                                            emptyList()
+                                        }
+                                },
                                 liveSegmentAnchors = liveSegmentAnchors,
                                 workingSenderIds = workingSenderIds,
-                                pillWaitingForName = (segmentsByHost[m.id].orEmpty() +
-                                    if (m.id in standaloneAnchors) listOfNotNull(segmentsByAnchor[m.id]) else emptyList())
-                                    .firstOrNull()?.sender?.let { waitingDeliveries[it] },
-                                fileCards = fileCardsByMessageId[m.id].orEmpty(),
+                                pillWaitingForName = if (
+                                    row.part == AssistantMessagePart.TAIL
+                                ) {
+                                    null
+                                } else {
+                                    (segmentsByHost[m.id].orEmpty() +
+                                        if (m.id in standaloneAnchors) {
+                                            listOfNotNull(segmentsByAnchor[m.id])
+                                        } else {
+                                            emptyList()
+                                        })
+                                        .firstOrNull()?.sender
+                                        ?.let { waitingDeliveries[it] }
+                                },
+                                fileCards = if (
+                                    row.part == AssistantMessagePart.HEAD
+                                ) {
+                                    emptyList()
+                                } else {
+                                    fileCardsByMessageId[m.id].orEmpty()
+                                },
                                 senderMember = senderMember,
                                 onSenderNameClick = senderNameClick,
                                 errorDismissed = m.id in dismissedErrorIds,
                                 onDismissError = { vm.dismissError(m.id) },
-                                showActions = m.id == lastAnswerId,
+                                showActions = row.part !=
+                                    AssistantMessagePart.HEAD &&
+                                    m.id == lastAnswerId,
                                 errorFix = fix,
                                 onErrorFix = { f ->
                                     when (f) {
@@ -981,82 +1095,144 @@ fun ChatScreen(
                                 showNewChat = m.status == "error" && m.turnId in retriedTurns,
                                 onNewChat = onNewChat,
                                 liveText = if (m.status == "streaming") liveText.value[m.id] else null,
-                                browserPreview = browserPreview
-                                    ?.takeIf {
-                                        m.id == visible.firstOrNull { v ->
-                                            v.role == "assistant"
-                                        }?.id
-                                    }
-                                    ?.let { preview ->
+                                browserPreview = if (
+                                    row.part == AssistantMessagePart.HEAD
+                                ) {
+                                    browserPreview?.let { task ->
                                         {
-                                            if (previewPinned) {
-                                                Box(
-                                                    Modifier.fillMaxWidth()
-                                                        .height(BROWSER_PREVIEW_HEIGHT)
-                                                        .onGloballyPositioned {
-                                                            previewPlaceholderWindowY =
-                                                                it.positionInWindow().y
-                                                        },
-                                                )
-                                            } else {
-                                                BrowserPreviewCard(
-                                                    session = container.browserSession,
-                                                    state = preview,
-                                                    liveEnabled = !previewLeaving,
-                                                    onExpand = { expandPreview() },
-                                                    onStop = { stopPreview() },
-                                                )
-                                            }
+                                            previewContent(
+                                                task,
+                                                previewTabInfo,
+                                            )
                                         }
-                                    },
+                                    }
+                                } else {
+                                    null
+                                },
+                                part = row.part,
                                 )
                             }
                         }
                       }
+                      }
                     }
                 }
-                browserPreview?.takeIf { previewPinned }?.let { preview ->
-                    Box(
-                        Modifier.align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .offset { IntOffset(0, previewPinTopPx.roundToInt()) },
-                    ) {
-                        BrowserPreviewCard(
-                            session = container.browserSession,
-                            state = preview,
-                            liveEnabled = !previewLeaving,
-                            onExpand = { expandPreview() },
-                            onStop = { stopPreview() },
-                        )
-                    }
-                }
-                if (showScrollDown && !pageOverlaysHidden) {
-                    SmallFloatingActionButton(
-                        onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                if (showScrollArrow && !pageOverlaysHidden) {
+                    Surface(
+                        onClick = {
+                            followNewest = true
+                            movePreviewAnchorToLatest()
+                            scope.launch {
+                                listState.animateScrollToItem(0)
+                            }
+                        },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        shadowElevation = 6.dp,
                         modifier = Modifier.align(Alignment.BottomEnd)
-                            .padding(end = 84.dp, bottom = 12.dp),
+                            .padding(
+                                end = SCROLL_ARROW_END_MARGIN,
+                                bottom = SCROLL_ARROW_BOTTOM_MARGIN,
+                            )
+                            .size(SCROLL_ARROW_SIZE),
                     ) {
-                        Icon(Icons.Default.ArrowDownward, contentDescription = "Scroll to latest")
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Scroll to latest",
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                 }
                 if (!pageOverlaysHidden) run {
                     val fabSizePx = with(density) { 58.dp.toPx() }
                     val marginPx = with(density) { 14.dp.toPx() }
-                    val maxXPx = (with(density) { maxWidth.toPx() } - fabSizePx - marginPx)
+                    val containerWidthPx = with(density) { maxWidth.toPx() }
+                    val containerHeightPx = with(density) { maxHeight.toPx() }
+                    val arrowSizePx = with(density) {
+                        SCROLL_ARROW_SIZE.toPx()
+                    }
+                    val maxXPx = (containerWidthPx - fabSizePx - marginPx)
                         .coerceAtLeast(marginPx)
-                    val maxYPx = (with(density) { maxHeight.toPx() } - fabSizePx - marginPx)
+                    val maxYPx = (containerHeightPx - fabSizePx - marginPx)
                         .coerceAtLeast(marginPx)
-                    val savedFabOnLeft by container.settings.browserFabOnLeft.collectAsState()
-                    val savedFabYFraction by container.settings.browserFabYFraction.collectAsState()
-                    val savedFabOffset = Offset(
-                        if (savedFabOnLeft) marginPx else maxXPx,
-                        marginPx + savedFabYFraction * (maxYPx - marginPx),
-                    )
+                    val savedFabOnLeft by container.settings.browserFabOnLeft
+                        .collectAsState()
+                    val savedFabYFraction by container.settings
+                        .browserFabYFraction.collectAsState()
+                    val savedFabOffset = if (savedFabYFraction < 0f) {
+                        Offset(
+                            maxXPx,
+                            (maxYPx - arrowSizePx -
+                                with(density) {
+                                    BROWSER_FAB_ARROW_GAP.toPx()
+                                }).coerceAtLeast(marginPx),
+                        )
+                    } else {
+                        Offset(
+                            if (savedFabOnLeft) marginPx else maxXPx,
+                            marginPx + savedFabYFraction *
+                                (maxYPx - marginPx),
+                        )
+                    }
                     var fabOffset by remember { mutableStateOf<Offset?>(null) }
                     val currentFabOffset = fabOffset?.let {
-                        Offset(it.x.coerceIn(marginPx, maxXPx), it.y.coerceIn(marginPx, maxYPx))
+                        Offset(
+                            it.x.coerceIn(marginPx, maxXPx),
+                            it.y.coerceIn(marginPx, maxYPx),
+                        )
                     } ?: savedFabOffset
+                    var arrowWasShown by remember { mutableStateOf(false) }
+                    LaunchedEffect(
+                        showScrollArrow,
+                        containerWidthPx,
+                        containerHeightPx,
+                    ) {
+                        if (showScrollArrow && !arrowWasShown) {
+                            val pushedY = browserFabPushedUpY(
+                                fabX = currentFabOffset.x,
+                                fabY = currentFabOffset.y,
+                                fabSizePx = fabSizePx,
+                                containerWidthPx = containerWidthPx,
+                                containerHeightPx = containerHeightPx,
+                                arrowSizePx = arrowSizePx,
+                                arrowEndMarginPx = with(density) {
+                                    SCROLL_ARROW_END_MARGIN.toPx()
+                                },
+                                arrowBottomMarginPx = with(density) {
+                                    SCROLL_ARROW_BOTTOM_MARGIN.toPx()
+                                },
+                                gapPx = with(density) {
+                                    BROWSER_FAB_ARROW_GAP.toPx()
+                                },
+                            )
+                            if (pushedY != null &&
+                                pushedY < currentFabOffset.y
+                            ) {
+                                val pushed = Offset(
+                                    currentFabOffset.x,
+                                    pushedY.coerceAtLeast(marginPx),
+                                )
+                                fabOffset = pushed
+                                val onLeft = pushed.x + fabSizePx / 2f <
+                                    (maxXPx + fabSizePx) / 2f
+                                val yFraction = if (maxYPx > marginPx) {
+                                    (pushed.y - marginPx) /
+                                        (maxYPx - marginPx)
+                                } else {
+                                    1f
+                                }
+                                container.settings.setBrowserFabPosition(
+                                    onLeft,
+                                    yFraction,
+                                )
+                            }
+                        }
+                        arrowWasShown = showScrollArrow
+                    }
                     BrowserChatFab(
                         agentWorkingWeb = agentWorkingWeb,
                         onClick = { openBrowserFromChat() },
@@ -1129,14 +1305,26 @@ fun ChatScreen(
             onJump = { m ->
                 showHistory = false
                 scope.launch {
-                    var idx = visible.indexOfFirst { it.id == m.id }
-                    if (idx < 0) idx = visible.indexOfFirst { it.turnId == m.turnId }
-                    if (idx >= 0) {
+                    var row = chatRows.firstOrNull {
+                        it is MessageRow && it.message.id == m.id &&
+                            it.part != AssistantMessagePart.TAIL
+                    } as? MessageRow
+                    if (row == null) {
+                        row = chatRows.firstOrNull {
+                            it is MessageRow &&
+                                it.message.turnId == m.turnId &&
+                                it.part != AssistantMessagePart.TAIL
+                        } as? MessageRow
+                    }
+                    val idx = row?.let { chatRows.indexOf(it) } ?: -1
+                    if (idx >= 0 && row != null) {
                         followNewest = false
                         listState.scrollToItem(idx)
-                        historyHighlightId = visible[idx].id
+                        historyHighlightId = row.message.id
                         kotlinx.coroutines.delay(1800)
-                        if (historyHighlightId == visible[idx].id) historyHighlightId = null
+                        if (historyHighlightId == row.message.id) {
+                            historyHighlightId = null
+                        }
                     }
                 }
             },

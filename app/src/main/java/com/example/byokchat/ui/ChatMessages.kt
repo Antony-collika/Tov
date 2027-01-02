@@ -248,6 +248,8 @@ internal fun UserMessage(
     if (selectOpen) SelectTextSheet(displayText, onCopyAll = { actions.copy(m.text) }, onDismiss = { selectOpen = false })
 }
 
+internal enum class AssistantMessagePart { WHOLE, HEAD, TAIL }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AssistantMessage(
@@ -277,6 +279,7 @@ internal fun AssistantMessage(
     showNewChat: Boolean = false,
     onNewChat: (() -> Unit)? = null,
     browserPreview: (@Composable () -> Unit)? = null,
+    part: AssistantMessagePart = AssistantMessagePart.WHOLE,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -320,7 +323,10 @@ internal fun AssistantMessage(
                 ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (workSegments.isNotEmpty() || shownText.isNotEmpty() || m.status == "streaming") {
+            if (part != AssistantMessagePart.TAIL &&
+                (workSegments.isNotEmpty() || shownText.isNotEmpty() ||
+                    m.status == "streaming" || browserPreview != null)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -364,8 +370,10 @@ internal fun AssistantMessage(
                     )
                 }
             }
-            browserPreview?.invoke()
-            if (shownText.isNotEmpty()) {
+            if (part != AssistantMessagePart.TAIL) {
+                browserPreview?.invoke()
+            }
+            if (part != AssistantMessagePart.HEAD && shownText.isNotEmpty()) {
                 if (!m.taskTitle.isNullOrBlank()) {
                     Text(
                         "↩ ${m.taskTitle}",
@@ -381,14 +389,16 @@ internal fun AssistantMessage(
                     streaming = m.status == "streaming",
                 )
             }
-            if (fileCards.isNotEmpty()) {
+            if (part != AssistantMessagePart.HEAD && fileCards.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     fileCards.forEach { path ->
                         FileCard(path, onOpen = { openFile(path) })
                     }
                 }
             }
-            if (m.status == "error" && !errorDismissed) {
+            if (part != AssistantMessagePart.HEAD &&
+                m.status == "error" && !errorDismissed
+            ) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, shape = TovShapes.medium) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
@@ -434,7 +444,9 @@ internal fun AssistantMessage(
                     }
                 }
             }
-            if (m.status != "streaming" && m.status != "error") {
+            if (part != AssistantMessagePart.HEAD &&
+                m.status != "streaming" && m.status != "error"
+            ) {
                 if (showActions) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (shownText.isNotBlank()) ActionIcon(Icons.Default.ContentCopy, "Copy", true) { actions.copy(shownText) }
@@ -446,7 +458,9 @@ internal fun AssistantMessage(
                 } else if (m.ghost || m.edited) {
                     MessageLabels(m)
                 }
-            } else if (m.ghost || m.edited) {
+            } else if (part != AssistantMessagePart.HEAD &&
+                (m.ghost || m.edited)
+            ) {
                 MessageLabels(m)
             }
         }
