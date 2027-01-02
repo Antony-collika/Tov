@@ -74,6 +74,8 @@ import com.example.byokchat.browser.PickedElement
 import com.example.byokchat.browser.isWebViewLive
 import com.example.byokchat.browser.isWebViewVirtualHosted
 import com.example.byokchat.browser.isWebViewParkedForPlayback
+import com.example.byokchat.browser.isWebViewPreviewHosted
+import com.example.byokchat.browser.noteWebViewInBrowser
 import com.example.byokchat.browser.parkWebViewForPlayback
 import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -466,6 +468,7 @@ internal fun ColumnScope.BrowserWebArea(
             wv.scaleX = 1f
             wv.scaleY = 1f
             restoreWebViewFullFrame(wv)
+            session.noteWebViewInBrowser(wv)
             wv.onResume()
             wv.requestLayout()
             wv.post { wv.invalidate() }
@@ -489,6 +492,7 @@ internal fun ColumnScope.BrowserWebArea(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
             )
+            session.noteWebViewInBrowser(wv)
         }
         DisposableEffect(wv) {
             val listener = object : View.OnAttachStateChangeListener {
@@ -559,7 +563,8 @@ internal fun ColumnScope.BrowserWebArea(
                     if (currentHost || webView !== wv) {
                         session.parkWebViewForPlayback(wv)
                         if (!session.isWebViewParkedForPlayback(wv) &&
-                            !session.isWebViewVirtualHosted(wv)
+                            !session.isWebViewVirtualHosted(wv) &&
+                            !session.isWebViewPreviewHosted(wv)
                         ) {
                             (wv as? TovWebView)?.releaseActivityContext()
                         }

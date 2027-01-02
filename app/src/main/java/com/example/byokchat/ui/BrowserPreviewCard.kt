@@ -1,6 +1,10 @@
 package com.example.byokchat.ui
 
 import android.graphics.BitmapFactory
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,19 +34,28 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.byokchat.browser.BrowserSession
+import com.example.byokchat.browser.attachAgentPreview
+import com.example.byokchat.browser.detachAgentPreview
 import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.delay
@@ -54,11 +66,12 @@ internal enum class BrowserPreviewStatus { WORKING, DONE, STOPPED }
 
 internal data class BrowserPreviewState(
     val turnId: String,
-    val bytes: ByteArray,
+    val tabId: String,
     val url: String,
     val progress: Int,
     val loading: Boolean,
     val status: BrowserPreviewStatus,
+    val finalBytes: ByteArray? = null,
 )
 
 internal fun browserPreviewTurnActive(
@@ -70,15 +83,25 @@ internal fun browserPreviewTurnActive(
 internal fun browserPreviewFinalStatus(stopRequested: Boolean): BrowserPreviewStatus =
     if (stopRequested) BrowserPreviewStatus.STOPPED else BrowserPreviewStatus.DONE
 
+internal fun browserPreviewStatusLabel(status: BrowserPreviewStatus): String =
+    when (status) {
+        BrowserPreviewStatus.WORKING -> "LIVE"
+        BrowserPreviewStatus.DONE -> "DONE"
+        BrowserPreviewStatus.STOPPED -> "Stopped"
+    }
+
 @Composable
 internal fun BrowserPreviewCard(
+    session: BrowserSession,
     state: BrowserPreviewState,
+    liveEnabled: Boolean = true,
     onExpand: () -> Unit,
     onStop: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val bitmap = remember(state.bytes) {
-        BitmapFactory.decodeByteArray(state.bytes, 0, state.bytes.size)
+    val overlaysHidden by session.pageOverlaysHiddenForScreenshot.collectAsState()
+    val bitmap = remember(state.finalBytes) {
+        state.finalBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
     var tick by remember { mutableIntStateOf(AgentStatus.tickAt(System.currentTimeMillis())) }
     LaunchedEffect(state.status) {
@@ -114,54 +137,29 @@ internal fun BrowserPreviewCard(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                when (state.status) {
-                    BrowserPreviewStatus.DONE -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            Modifier.size(8.dp).clip(CircleShape)
-                                .background(TovColors.SemanticSuccess),
-                        )
-                        Text(
-                            "DONE",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TovColors.SemanticSuccess,
-                        )
-                    }
-                    BrowserPreviewStatus.STOPPED -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            Modifier.size(8.dp).clip(CircleShape)
-                                .background(TovColors.SemanticError),
-                        )
-                        Text(
-                            "Stopped",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TovColors.SemanticError,
-                        )
-                    }
-                    BrowserPreviewStatus.WORKING -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.PhotoCamera,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            "SNAPSHOT",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.primary,
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        Modifier.size(8.dp).clip(CircleShape).background(
+                            when (state.status) {
+                                BrowserPreviewStatus.DONE -> TovColors.SemanticSuccess
+                                BrowserPreviewStatus.STOPPED,
+                                BrowserPreviewStatus.WORKING -> TovColors.SemanticError
+                            },
+                        ),
+                    )
+                    Text(
+                        browserPreviewStatusLabel(state.status),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when (state.status) {
+                            BrowserPreviewStatus.DONE -> TovColors.SemanticSuccess
+                            BrowserPreviewStatus.STOPPED,
+                            BrowserPreviewStatus.WORKING -> TovColors.SemanticError
+                        },
+                    )
                 }
                 IconButton(onClick = onExpand, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -182,7 +180,95 @@ internal fun BrowserPreviewCard(
             } else {
                 HorizontalDivider(color = colors.primary, thickness = 3.dp)
             }
-            if (bitmap != null) {
+            if (state.status == BrowserPreviewStatus.WORKING) {
+                Box(
+                    Modifier.fillMaxWidth().weight(1f)
+                        .background(colors.surfaceContainerLow),
+                ) {
+                    key(state.tabId) {
+                        var frameReady by remember { mutableStateOf(false) }
+                        val attachListener = remember {
+                            mutableStateOf<Pair<WebView, View.OnAttachStateChangeListener>?>(null)
+                        }
+                        AndroidView(
+                            factory = { factoryContext ->
+                                FrameLayout(factoryContext).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                    clipChildren = true
+                                    clipToPadding = true
+                                    val host = this
+                                    val wv = if (liveEnabled) {
+                                        session.attachAgentPreview(
+                                            host,
+                                            state.tabId,
+                                        ) { frameReady = true }
+                                    } else {
+                                        null
+                                    }
+                                    if (wv != null) {
+                                        val listener =
+                                            object : View.OnAttachStateChangeListener {
+                                                override fun onViewAttachedToWindow(v: View) {
+                                                    if (wv.parent === host) {
+                                                        session.attachAgentPreview(
+                                                            host,
+                                                            state.tabId,
+                                                        ) { frameReady = true }
+                                                    }
+                                                }
+
+                                                override fun onViewDetachedFromWindow(v: View) {
+                                                    frameReady = false
+                                                }
+                                            }
+                                        wv.addOnAttachStateChangeListener(listener)
+                                        attachListener.value = wv to listener
+                                    }
+                                }
+                            },
+                            update = { host ->
+                                if (liveEnabled && host.childCount == 0) {
+                                    session.attachAgentPreview(host, state.tabId) {
+                                        frameReady = true
+                                    }
+                                }
+                            },
+                            onRelease = { host ->
+                                attachListener.value?.let { (wv, listener) ->
+                                    wv.removeOnAttachStateChangeListener(listener)
+                                }
+                                attachListener.value = null
+                                session.detachAgentPreview(host, state.tabId)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (!frameReady && !overlaysHidden) {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .background(colors.surfaceContainerLow),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(Modifier.size(28.dp))
+                            }
+                        }
+                        Box(
+                            Modifier.fillMaxSize().pointerInput(state.tabId) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(
+                                            PointerEventPass.Initial,
+                                        )
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            } else if (bitmap != null) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = "Browser preview",

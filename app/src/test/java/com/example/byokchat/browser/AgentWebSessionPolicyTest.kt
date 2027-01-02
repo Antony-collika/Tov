@@ -158,6 +158,13 @@ class AgentWebSessionPolicyTest {
                 parkedForPlayback = true,
             ),
         )
+        assertFalse(
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
+                touchLocked = false,
+                parkedForPlayback = false,
+                previewHosted = true,
+            ),
+        )
     }
 
     @Test

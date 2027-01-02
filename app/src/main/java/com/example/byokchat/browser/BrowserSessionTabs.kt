@@ -330,7 +330,8 @@ internal fun BrowserSession.driverFor(tab: TabState): BrowserDriver =
 internal fun BrowserSession.tabProtectReason(tab: TabState): TabProtectReason? {
     val driver = drivers[tab.id]
     return when {
-        tab.id == viewedTabIdInternal -> TabProtectReason.VIEWED
+        tab.id == viewedTabIdInternal || tab.id == previewTabId ->
+            TabProtectReason.VIEWED
         tab.id == fullscreenTabId -> TabProtectReason.FULLSCREEN
         _motionRecording.value?.tabId == tab.id -> TabProtectReason.RECORDING
         driver?.mediaKeepAlive == true ||

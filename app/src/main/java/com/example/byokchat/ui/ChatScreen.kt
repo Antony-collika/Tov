@@ -60,7 +60,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
-import com.example.byokchat.browser.browserPreviewCapture
+import com.example.byokchat.browser.browserPreviewFinalCapture
+import com.example.byokchat.browser.showAgentTabInBrowser
 import com.example.byokchat.browser.stop
 import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.chat.attachedFileNames
@@ -129,8 +130,13 @@ fun ChatScreen(
     val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
     val subAgentsRunning by vm.subAgentsRunning.collectAsState()
-    val browserPreviewInterval by container.settings.browserPreviewIntervalSeconds.collectAsState()
     val browserTaskActive by container.browserSession.taskActive.collectAsState()
+    val browserTabs by container.browserSession.tabs.collectAsState()
+    val agentTabId by container.browserSession.agentTabId.collectAsState()
+    val pageOverlaysHidden by container.browserSession
+        .pageOverlaysHiddenForScreenshot.collectAsState()
+    val agentTabInfo = browserTabs.firstOrNull { it.id == agentTabId }
+        ?: browserTabs.firstOrNull { it.isAgentActive }
     val browserOwnership by container.browserSession.ownership.collectAsState()
     val browserWaitingForUser by container.browserSession.waitingForUser.collectAsState()
     val agentWorkingWeb = browserGlobeState(
@@ -149,6 +155,7 @@ fun ChatScreen(
         mutableStateOf<BrowserPreviewState?>(null)
     }
     var previewPinned by remember(conversationId) { mutableStateOf(false) }
+    var previewLeaving by remember(conversationId) { mutableStateOf(false) }
     var previewPinImePx by remember(conversationId) { mutableIntStateOf(0) }
     var previewStopRequestedTurnId by remember(conversationId) {
         mutableStateOf<String?>(null)
@@ -184,39 +191,68 @@ fun ChatScreen(
             previewStopRequestedTurnId = null
         }
     }
+    fun expandPreview() {
+        previewLeaving = true
+        browserPreview?.let {
+            container.browserSession.showAgentTabInBrowser(it.tabId)
+        }
+        onOpenBrowser()
+    }
+    fun openBrowserFromChat() {
+        previewLeaving = true
+        onOpenBrowser()
+    }
+    LaunchedEffect(previewLeaving) {
+        if (previewLeaving) {
+            kotlinx.coroutines.delay(600L)
+            previewLeaving = false
+        }
+    }
+    LaunchedEffect(agentTabInfo) {
+        val tab = agentTabInfo
+        val current = browserPreview
+        if (current != null && current.status == BrowserPreviewStatus.WORKING &&
+            tab != null && tab.id == current.tabId &&
+            tab.url.isNotBlank() && tab.url != "about:blank"
+        ) {
+            browserPreview = current.copy(
+                url = tab.url,
+                progress = tab.progress,
+                loading = tab.loading,
+            )
+        }
+    }
     LaunchedEffect(
         previewTurnActive,
         agentWorkingWeb,
         tailTurnId,
         latestUserTurnId,
-        browserPreviewInterval,
+        agentTabInfo?.id,
+        agentTabInfo?.url,
         previewStopRequestedTurnId,
     ) {
-        if (previewTurnActive && agentWorkingWeb) {
-            while (true) {
-                val capture = runCatching {
-                    container.browserSession.browserPreviewCapture()
-                }.getOrNull()
-                if (capture != null) {
-                    val current = browserPreview
-                    val turnId = current?.turnId ?: latestUserTurnId ?: tailTurnId
-                    if (turnId != null) {
-                        if (current == null || current.status != BrowserPreviewStatus.WORKING) {
-                            previewPinned = true
-                            previewPinImePx = imeBottomPxState.value
-                            if (current != null) previewStopRequestedTurnId = null
-                        }
-                        browserPreview = BrowserPreviewState(
-                            turnId = turnId,
-                            bytes = capture.bytes,
-                            url = capture.url,
-                            progress = capture.progress,
-                            loading = capture.loading,
-                            status = BrowserPreviewStatus.WORKING,
-                        )
-                    }
+        val tab = agentTabInfo
+        if (previewTurnActive && agentWorkingWeb && tab != null &&
+            tab.url.isNotBlank() && tab.url != "about:blank"
+        ) {
+            val current = browserPreview
+            val turnId = current
+                ?.takeIf { it.status == BrowserPreviewStatus.WORKING }?.turnId
+                ?: latestUserTurnId ?: tailTurnId
+            if (turnId != null) {
+                if (current == null || current.status != BrowserPreviewStatus.WORKING) {
+                    previewPinned = true
+                    previewPinImePx = imeBottomPxState.value
+                    if (current != null) previewStopRequestedTurnId = null
                 }
-                kotlinx.coroutines.delay(browserPreviewInterval * 1000L)
+                browserPreview = BrowserPreviewState(
+                    turnId = turnId,
+                    tabId = tab.id,
+                    url = tab.url,
+                    progress = tab.progress,
+                    loading = tab.loading,
+                    status = BrowserPreviewStatus.WORKING,
+                )
             }
         } else if (!previewTurnActive) {
             val current = browserPreview
@@ -224,19 +260,18 @@ fun ChatScreen(
                 val finalStatus = browserPreviewFinalStatus(
                     stopRequested = previewStopRequestedTurnId == current.turnId,
                 )
-                val capture = runCatching {
-                    container.browserSession.browserPreviewCapture()
+                val bytes = runCatching {
+                    container.browserSession.browserPreviewFinalCapture(current.tabId)
                 }.getOrNull()
-                browserPreview = if (capture != null) {
-                    current.copy(
-                        bytes = capture.bytes,
-                        url = capture.url,
-                        progress = capture.progress,
+                val after = browserPreview
+                if (after != null && after.turnId == current.turnId &&
+                    after.status == BrowserPreviewStatus.WORKING
+                ) {
+                    browserPreview = after.copy(
                         loading = false,
                         status = finalStatus,
+                        finalBytes = bytes,
                     )
-                } else {
-                    current.copy(loading = false, status = finalStatus)
                 }
             }
         }
@@ -768,7 +803,7 @@ fun ChatScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = onOpenBrowser) { Text("Open browser") }
+                            TextButton(onClick = { openBrowserFromChat() }) { Text("Open browser") }
                         }
                     }
                 }
@@ -792,7 +827,7 @@ fun ChatScreen(
                             TextButton(onClick = {
                                 container.browserSession.stop()
                             }) { Text("Stop that task") }
-                            TextButton(onClick = onOpenBrowser) {
+                            TextButton(onClick = { openBrowserFromChat() }) {
                                 Text("Open browser")
                             }
                         }
@@ -965,8 +1000,10 @@ fun ChatScreen(
                                                 )
                                             } else {
                                                 BrowserPreviewCard(
+                                                    session = container.browserSession,
                                                     state = preview,
-                                                    onExpand = onOpenBrowser,
+                                                    liveEnabled = !previewLeaving,
+                                                    onExpand = { expandPreview() },
                                                     onStop = { stopPreview() },
                                                 )
                                             }
@@ -986,13 +1023,15 @@ fun ChatScreen(
                             .offset { IntOffset(0, previewPinTopPx.roundToInt()) },
                     ) {
                         BrowserPreviewCard(
+                            session = container.browserSession,
                             state = preview,
-                            onExpand = onOpenBrowser,
+                            liveEnabled = !previewLeaving,
+                            onExpand = { expandPreview() },
                             onStop = { stopPreview() },
                         )
                     }
                 }
-                if (showScrollDown) {
+                if (showScrollDown && !pageOverlaysHidden) {
                     SmallFloatingActionButton(
                         onClick = { scope.launch { listState.animateScrollToItem(0) } },
                         modifier = Modifier.align(Alignment.BottomEnd)
@@ -1001,7 +1040,7 @@ fun ChatScreen(
                         Icon(Icons.Default.ArrowDownward, contentDescription = "Scroll to latest")
                     }
                 }
-                run {
+                if (!pageOverlaysHidden) run {
                     val fabSizePx = with(density) { 58.dp.toPx() }
                     val marginPx = with(density) { 14.dp.toPx() }
                     val maxXPx = (with(density) { maxWidth.toPx() } - fabSizePx - marginPx)
@@ -1020,7 +1059,7 @@ fun ChatScreen(
                     } ?: savedFabOffset
                     BrowserChatFab(
                         agentWorkingWeb = agentWorkingWeb,
-                        onClick = onOpenBrowser,
+                        onClick = { openBrowserFromChat() },
                         modifier = Modifier
                             .offset {
                                 IntOffset(

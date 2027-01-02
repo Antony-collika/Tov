@@ -40,7 +40,9 @@ internal fun WebViewDriver.activityDecorView(wv: WebView): ViewGroup? {
 
 internal fun WebViewDriver.parkForPlayback(view: WebView, fromRelease: Boolean = false): Boolean {
     if (view !== webView) return false
-    if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow)) return false
+    if (!shouldParkForPlayback(backgroundKeepVisible, virtualHostedNow, previewHosted)) {
+        return false
+    }
     val decor = activityDecorView(view) ?: return false
     val parent = view.parent as? ViewGroup
     if (!fromRelease && parent != null && parent !== decor &&

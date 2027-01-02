@@ -44,6 +44,16 @@ class BrowserPreviewCardTest {
     }
 
     @Test
+    fun workingPreviewIsLiveNotSnapshot() {
+        assertEquals("LIVE", browserPreviewStatusLabel(BrowserPreviewStatus.WORKING))
+        assertEquals("DONE", browserPreviewStatusLabel(BrowserPreviewStatus.DONE))
+        assertEquals(
+            "Stopped",
+            browserPreviewStatusLabel(BrowserPreviewStatus.STOPPED),
+        )
+    }
+
+    @Test
     fun stopRequestEndsStoppedNotDone() {
         assertEquals(
             BrowserPreviewStatus.STOPPED,

@@ -1242,47 +1242,6 @@ suspend fun BrowserSession.pageTextForUser(): String {
     }
 }
 
-data class BrowserPreviewCapture(
-    val bytes: ByteArray,
-    val url: String,
-    val progress: Int,
-    val loading: Boolean,
-)
-
-suspend fun BrowserSession.browserPreviewCapture(): BrowserPreviewCapture? {
-    if (!screenshotMutex.tryLock()) return null
-    try {
-        return browserPreviewCaptureLocked()
-    } finally {
-        screenshotMutex.unlock()
-    }
-}
-
-private suspend fun BrowserSession.browserPreviewCaptureLocked(): BrowserPreviewCapture? {
-    val tab = agentTab() ?: return null
-    if (tab.url.isBlank() || tab.url == "about:blank") return null
-    val driver = driverFor(tab)
-    val presentation = runCatching { driver.presentation() }
-        .getOrDefault(BrowserPresentation.DETACHED)
-    val shot = if (presentation == BrowserPresentation.FULL) {
-        withPageOverlaysHidden {
-            driver.screenshotChecked(
-                allowRedraw = false,
-                drawGrid = false,
-                maskSensitiveFields = false,
-            )
-        }
-    } else {
-        driver.screenshotVirtual(maskSensitiveFields = false, drawGrid = false)
-    }
-    return BrowserPreviewCapture(
-        bytes = shot.bytes,
-        url = tab.url,
-        progress = tab.progress,
-        loading = tab.loading,
-    )
-}
-
 suspend fun BrowserSession.screenshotForAgent(): DriverScreenshot =
     screenshotMutex.withLock { screenshotForAgentLocked() }
 
@@ -1304,7 +1263,7 @@ private suspend fun BrowserSession.screenshotForAgentLocked(): DriverScreenshot 
     val settle = settleForRead(tab)
     val presentation = runCatching { driverFor(tab).presentation() }
         .getOrDefault(BrowserPresentation.DETACHED)
-    val shot = if (presentation == BrowserPresentation.FULL) {
+    val shot = if (presentation.isShownFrame) {
         val captured = withPageOverlaysHidden {
             driverFor(tab).screenshotChecked(allowRedraw = false, drawGrid = true)
         }
@@ -1368,7 +1327,7 @@ private suspend fun BrowserSession.screenshotFullPageForAgentLocked(): DriverFul
     settleForRead(tab)
     val presentation = runCatching { driverFor(tab).presentation() }
         .getOrDefault(BrowserPresentation.DETACHED)
-    val shot = if (presentation == BrowserPresentation.FULL) {
+    val shot = if (presentation.isShownFrame) {
         withPageOverlaysHidden { driverFor(tab).screenshotFullPage() }
     } else {
         driverFor(tab).screenshotFullPage()

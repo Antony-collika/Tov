@@ -167,6 +167,13 @@ class BrowserBackgroundMediaTest {
         assertTrue(shouldParkForPlayback(keepVisible = true, virtualHosted = false))
         assertFalse(shouldParkForPlayback(keepVisible = false, virtualHosted = false))
         assertFalse(shouldParkForPlayback(keepVisible = true, virtualHosted = true))
+        assertFalse(
+            shouldParkForPlayback(
+                keepVisible = true,
+                virtualHosted = false,
+                previewHosted = true,
+            ),
+        )
     }
 
     @Test

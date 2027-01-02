@@ -37,7 +37,6 @@ class BrowserChromeLogicTest {
         )
         assertEquals(
             listOf(
-                BrowserSettingsPage.BROWSER_PREVIEW,
                 BrowserSettingsPage.AGENT_PERMISSIONS,
                 BrowserSettingsPage.AGENT_DOWNLOADS,
                 BrowserSettingsPage.TYPING,

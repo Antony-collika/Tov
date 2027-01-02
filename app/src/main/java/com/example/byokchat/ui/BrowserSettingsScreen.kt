@@ -105,7 +105,6 @@ internal fun BrowserSettingsOverlay(
     var downloadFolderTick by downloadFolderTickState
         if (showBrowserSettings) {
             val draftState = remember { mutableStateOf(session.browserSettings()) }
-            val browserPreviewInterval by container.settings.browserPreviewIntervalSeconds.collectAsState()
             var draft by draftState
             fun saveSettings(updated: BrowserSettings) {
                 draft = updated
@@ -342,13 +341,6 @@ internal fun BrowserSettingsOverlay(
                                                             draft.troublePauseUntilMs,
                                                             nowMs,
                                                         )
-                                                    BrowserSettingsPage.BROWSER_PREVIEW ->
-                                                        "Every $browserPreviewInterval" +
-                                                            if (browserPreviewInterval == 1) {
-                                                                " second"
-                                                            } else {
-                                                                " seconds"
-                                                            }
                                                     BrowserSettingsPage.AGENT_DOWNLOADS ->
                                                         agentSettingsFolder?.relativePath ?: ""
                                                     BrowserSettingsPage.SAVED_SCRIPTS ->
@@ -615,12 +607,6 @@ internal fun BrowserSettingsOverlay(
                                         }
                                     }
                                 }
-                            }
-                            BrowserSettingsPage.BROWSER_PREVIEW -> {
-                                BrowserPreviewSettingsPage(
-                                    intervalSeconds = browserPreviewInterval,
-                                    onSelect = container.settings::setBrowserPreviewIntervalSeconds,
-                                )
                             }
                             BrowserSettingsPage.AGENT_PERMISSIONS -> {
                                 BrowserAgentPermissionsSettingsPage(

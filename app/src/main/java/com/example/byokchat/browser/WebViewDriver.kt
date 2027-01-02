@@ -83,6 +83,11 @@ class WebViewDriver(
     var parkedForPlayback: Boolean = false
         internal set
 
+    @Volatile
+    internal var previewHosted: Boolean = false
+
+    internal var onVirtualReleased: (() -> Unit)? = null
+
     override fun setBackgroundPlaybackKeepVisible(keep: Boolean) =
         setBackgroundPlaybackKeepVisibleImpl(keep)
 

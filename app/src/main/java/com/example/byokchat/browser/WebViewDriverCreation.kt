@@ -86,12 +86,25 @@ internal suspend fun WebViewDriver.ensureViewportImpl() {
 internal suspend fun WebViewDriver.presentationImpl(): BrowserPresentation = withContext(Dispatchers.Main) {
     val wv = webView ?: return@withContext BrowserPresentation.DETACHED
     if (parkedForPlayback) return@withContext BrowserPresentation.OFFSCREEN_LAYOUT
+    val fullyVisible = if (previewHosted && wv.width > 0 && wv.height > 0) {
+        val frame = android.graphics.Rect()
+        wv.getWindowVisibleDisplayFrame(frame)
+        val location = IntArray(2)
+        wv.getLocationOnScreen(location)
+        location[0] >= frame.left && location[1] >= frame.top &&
+            location[0] + wv.width <= frame.right &&
+            location[1] + wv.height <= frame.bottom
+    } else {
+        true
+    }
     PresentationClassifier.classify(
         virtualHosted = virtualHosted && virtualPresentation?.isShowing == true,
         shown = wv.isShown,
         windowVisible = wv.windowVisibility == View.VISIBLE,
         widthPx = wv.width,
         heightPx = wv.height,
+        previewHosted = previewHosted,
+        fullyVisible = fullyVisible,
     )
 }
 

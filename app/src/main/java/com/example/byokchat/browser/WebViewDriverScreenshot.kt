@@ -55,7 +55,11 @@ internal suspend fun WebViewDriver.transitionUnstableReason(): String? =
         }
         val now = System.currentTimeMillis()
         ScreenshotTransitionReadiness.unstableReason(
-            phase = BrowserScreenTransition.phase,
+            phase = if (previewHosted) {
+                BrowserScreenTransition.Phase.SETTLED
+            } else {
+                BrowserScreenTransition.phase
+            },
             phaseAgeMs = BrowserScreenTransition.phaseAgeMs(now),
             minChainAlpha = minAlpha,
             chainTranslated = translated,
@@ -71,6 +75,7 @@ internal suspend fun WebViewDriver.transitionUnstableReason(): String? =
     }
 
 internal suspend fun WebViewDriver.refuseCompressedViewport() {
+    if (previewHosted) return
     val imeBottom = withContext(Dispatchers.Main) {
         val wv = getOrCreate()
         val insets = ViewCompat.getRootWindowInsets(wv)
@@ -103,7 +108,7 @@ internal suspend fun WebViewDriver.screenshotCheckedImpl(allowRedraw: Boolean, d
     for (attempt in 1..maxAttempts) {
         awaitVisualFrame()
         val presentation = presentation()
-        if (presentation == BrowserPresentation.FULL) {
+        if (presentation.isShownFrame) {
             transitionPhase = BrowserScreenTransition.phase.label
             val unstable = transitionUnstableReason()
             if (unstable != null) {
@@ -213,7 +218,7 @@ internal suspend fun WebViewDriver.captureViewportBitmap(
                 "Next step: navigate to the page or read the page snapshot instead.",
         )
     }
-    if (presentation == BrowserPresentation.FULL) {
+    if (presentation.isShownFrame) {
         repeat(3) { attempt ->
             pixelCopyViewport(wv)?.let { return it to "pixelcopy" }
             if (attempt < 2) delay(150)

@@ -192,6 +192,29 @@ class BrowserResultPolicyTest {
     }
 
     @Test
+    fun previewHostedClassifiesAsMiniOnlyWhenFullyVisible() {
+        assertEquals(
+            BrowserPresentation.MINI,
+            PresentationClassifier.classify(
+                virtualHosted = false, shown = true, windowVisible = true,
+                widthPx = 1000, heightPx = 700,
+                previewHosted = true, fullyVisible = true,
+            ),
+        )
+        assertEquals(
+            BrowserPresentation.OFFSCREEN_LAYOUT,
+            PresentationClassifier.classify(
+                virtualHosted = false, shown = true, windowVisible = true,
+                widthPx = 1000, heightPx = 700,
+                previewHosted = true, fullyVisible = false,
+            ),
+        )
+        assertTrue(BrowserPresentation.MINI.isShownFrame)
+        assertTrue(BrowserPresentation.FULL.isShownFrame)
+        assertFalse(BrowserPresentation.OFFSCREEN_LAYOUT.isShownFrame)
+    }
+
+    @Test
     fun cellGridParse() {
         assertEquals("C10", CellGrid.name(2, 9))
         assertEquals(15, CellGrid.COLS); assertEquals(27, CellGrid.ROWS)

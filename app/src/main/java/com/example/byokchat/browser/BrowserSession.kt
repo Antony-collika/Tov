@@ -118,6 +118,11 @@ class BrowserSession(
 
     val stepIndex: StateFlow<Int> = _stepIndex.asStateFlow()
 
+    internal var previewHost: android.widget.FrameLayout? = null
+
+    internal var previewTabId: String? = null
+
+
     internal var quickBatchActive = false
 
     internal var troublePauseJob: Job? = null

@@ -176,6 +176,9 @@ object WebViewFramePolicy {
             translationX != 0f || translationY != 0f
 }
 
+val BrowserPresentation.isShownFrame: Boolean
+    get() = this == BrowserPresentation.FULL || this == BrowserPresentation.MINI
+
 object PresentationClassifier {
     fun classify(
         virtualHosted: Boolean,
@@ -183,8 +186,14 @@ object PresentationClassifier {
         windowVisible: Boolean,
         widthPx: Int,
         heightPx: Int,
+        previewHosted: Boolean = false,
+        fullyVisible: Boolean = true,
     ): BrowserPresentation = when {
         virtualHosted -> BrowserPresentation.VIRTUAL_SCREEN
+        previewHosted && shown && windowVisible && fullyVisible &&
+            widthPx > 0 && heightPx > 0 -> BrowserPresentation.MINI
+        previewHosted && widthPx > 0 && heightPx > 0 ->
+            BrowserPresentation.OFFSCREEN_LAYOUT
         shown && windowVisible && widthPx > 0 && heightPx > 0 -> BrowserPresentation.FULL
         widthPx > 0 && heightPx > 0 -> BrowserPresentation.OFFSCREEN_LAYOUT
         else -> BrowserPresentation.DETACHED

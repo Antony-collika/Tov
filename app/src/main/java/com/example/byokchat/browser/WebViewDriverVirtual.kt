@@ -92,6 +92,9 @@ internal fun WebViewDriver.releaseVirtualScreenImpl() {
         virtualOriginalPivotY = 0f
         virtualOriginalAlpha = 1f
         virtualOriginalAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        val released = onVirtualReleased
+        onVirtualReleased = null
+        released?.invoke()
     }
     if (Looper.myLooper() == Looper.getMainLooper()) run() else webView?.post(run)
         ?: Handler(Looper.getMainLooper()).post(run)
@@ -302,7 +305,7 @@ internal suspend fun WebViewDriver.screenshotFullPageImpl(): DriverFullPageScree
         val step = FullPageScreenshot.stepCss(viewportCss)
         val density = context.resources.displayMetrics.density.toDouble()
         while (tiles.size < 200) {
-            val shot = if (presentation() == BrowserPresentation.FULL) {
+            val shot = if (presentation().isShownFrame) {
                 screenshotChecked(allowRedraw = false, drawGrid = false)
             } else {
                 screenshotVirtualDrawn(drawGrid = false)

@@ -187,8 +187,11 @@ internal fun windowVisibilityToForward(keepVisible: Boolean, visibility: Int): I
 
 internal fun shouldForwardDetach(keepVisible: Boolean): Boolean = !keepVisible
 
-internal fun shouldParkForPlayback(keepVisible: Boolean, virtualHosted: Boolean): Boolean =
-    keepVisible && !virtualHosted
+internal fun shouldParkForPlayback(
+    keepVisible: Boolean,
+    virtualHosted: Boolean,
+    previewHosted: Boolean = false,
+): Boolean = keepVisible && !virtualHosted && !previewHosted
 
 internal fun restoreWebViewFullFrame(wv: WebView) {
     val params = wv.layoutParams

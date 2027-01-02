@@ -22,7 +22,6 @@ enum class BrowserSettingsPage(val title: String) {
     DISPLAY("Display & accessibility"),
     USER_AGENT("User agent"),
     TROUBLE("Trouble? Turn this off 👉"),
-    BROWSER_PREVIEW("Browser preview in chat screen"),
     AGENT_PERMISSIONS("Agent access"),
     AGENT_SITES("Sites and permissions"),
     AGENT_FIELD_RULES("Field filling rules"),
@@ -63,7 +62,6 @@ object BrowserSettingsHierarchy {
         BrowserSettingsGroup(
             "Agent",
             listOf(
-                BrowserSettingsPage.BROWSER_PREVIEW,
                 BrowserSettingsPage.AGENT_PERMISSIONS,
                 BrowserSettingsPage.AGENT_DOWNLOADS,
                 BrowserSettingsPage.TYPING,

@@ -28,7 +28,8 @@ object AgentWebSessionPolicy {
     fun shouldAllowKeyboardFocus(
         touchLocked: Boolean,
         parkedForPlayback: Boolean,
-    ): Boolean = !touchLocked && !parkedForPlayback
+        previewHosted: Boolean = false,
+    ): Boolean = !touchLocked && !parkedForPlayback && !previewHosted
 
     fun isAgentUsingWebOnViewedTab(
         taskActive: Boolean,
