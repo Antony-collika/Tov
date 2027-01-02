@@ -92,6 +92,8 @@ class BrowserSession(
 
     internal var agentTapSeq = 0L
 
+    internal val screenshotMutex = Mutex()
+
     internal val _taskActive = MutableStateFlow(false)
 
     val taskActive: StateFlow<Boolean> = _taskActive.asStateFlow()

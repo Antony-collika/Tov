@@ -188,7 +188,7 @@ private class FakeDriver : BrowserDriver {
     override suspend fun canGoForward(): Boolean = false
     override suspend fun screenshot(): ByteArray? = screenshotBytes
     override suspend fun presentation(): BrowserPresentation = presentationValue
-    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean, maskSensitiveFields: Boolean): DriverScreenshot {
         screenshotCheckedCalls++
         if (drawGrid) keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }
@@ -210,7 +210,7 @@ private class FakeDriver : BrowserDriver {
             horizontalScrollCss = screenshotHorizontalScroll,
         )
     }
-    override suspend fun screenshotVirtual(): DriverScreenshot {
+    override suspend fun screenshotVirtual(maskSensitiveFields: Boolean, drawGrid: Boolean): DriverScreenshot {
         screenshotVirtualCalls++
         keptScreenshotFake = true
         overlayHiddenProbe?.let { overlayHiddenAtCapture?.add(it()) }

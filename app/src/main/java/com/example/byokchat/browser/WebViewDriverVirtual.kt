@@ -165,17 +165,18 @@ internal fun WebViewDriver.ensureVirtualScreen(wv: WebView): VirtualScreenGeomet
     return plan
 }
 
-internal suspend fun WebViewDriver.screenshotVirtualImpl(): DriverScreenshot = screenshotVirtualDrawn(true)
+internal suspend fun WebViewDriver.screenshotVirtualImpl(maskSensitiveFields: Boolean = true, drawGrid: Boolean = true): DriverScreenshot =
+    screenshotVirtualDrawn(drawGrid, maskSensitiveFields)
 
-internal suspend fun WebViewDriver.screenshotVirtualDrawn(drawGrid: Boolean): DriverScreenshot {
+internal suspend fun WebViewDriver.screenshotVirtualDrawn(drawGrid: Boolean, maskSensitiveFields: Boolean = true): DriverScreenshot {
     return VirtualScreenLifecycle.capture(
         release = {
             withContext(Dispatchers.Main) { releaseVirtualScreen() }
         },
-    ) { screenshotVirtualOnce(drawGrid) }
+    ) { screenshotVirtualOnce(drawGrid, maskSensitiveFields) }
 }
 
-internal suspend fun WebViewDriver.screenshotVirtualOnce(drawGrid: Boolean = true): DriverScreenshot {
+internal suspend fun WebViewDriver.screenshotVirtualOnce(drawGrid: Boolean = true, maskSensitiveFields: Boolean = true): DriverScreenshot {
     ensureViewport()
     val started = System.currentTimeMillis()
     val wv = withContext(Dispatchers.Main) { getOrCreate() }
@@ -214,7 +215,7 @@ internal suspend fun WebViewDriver.screenshotVirtualOnce(drawGrid: Boolean = tru
         }
         val rects = metrics.optJSONArray("rects")
         var masked = 0
-        if (rects != null && rects.length() > 0) {
+        if (maskSensitiveFields && rects != null && rects.length() > 0) {
             val canvas = Canvas(frame)
             val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
             val effectiveDpr = dpr * (frame.width.toDouble() / (cssWidth * dpr * scale))

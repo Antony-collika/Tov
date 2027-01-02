@@ -59,13 +59,13 @@ interface BrowserDriver {
 
     suspend fun focusedField(): FieldIdentity? = null
 
-    suspend fun screenshotChecked(allowRedraw: Boolean = true, drawGrid: Boolean = false): DriverScreenshot {
+    suspend fun screenshotChecked(allowRedraw: Boolean = true, drawGrid: Boolean = false, maskSensitiveFields: Boolean = true): DriverScreenshot {
         val bytes = screenshot()
             ?: throw IllegalStateException("The drawn screenshot was blank or incomplete, so no image was sent.")
         return DriverScreenshot(bytes, 0, 0, 0)
     }
 
-    suspend fun screenshotVirtual(): DriverScreenshot {
+    suspend fun screenshotVirtual(maskSensitiveFields: Boolean = true, drawGrid: Boolean = true): DriverScreenshot {
         throw IllegalStateException("A virtual screen is not available in this browser session.")
     }
 

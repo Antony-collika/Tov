@@ -90,7 +90,7 @@ internal suspend fun WebViewDriver.refuseCompressedViewport() {
     }
 }
 
-internal suspend fun WebViewDriver.screenshotCheckedImpl(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot {
+internal suspend fun WebViewDriver.screenshotCheckedImpl(allowRedraw: Boolean, drawGrid: Boolean, maskSensitiveFields: Boolean = true): DriverScreenshot {
     ensureViewport()
     if (drawGrid) refuseCompressedViewport()
     val started = System.currentTimeMillis()
@@ -153,7 +153,7 @@ internal suspend fun WebViewDriver.screenshotCheckedImpl(allowRedraw: Boolean, d
             val scale = metrics.optDouble("scale", 1.0)
             val rects = metrics.optJSONArray("rects")
             var masked = 0
-            if (rects != null && rects.length() > 0) {
+            if (maskSensitiveFields && rects != null && rects.length() > 0) {
                 val canvas = Canvas(bitmap)
                 val paint = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
                 for (i in 0 until rects.length()) {

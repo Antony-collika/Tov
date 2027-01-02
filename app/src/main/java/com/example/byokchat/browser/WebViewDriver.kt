@@ -407,8 +407,8 @@ class WebViewDriver(
     override suspend fun screenshot(): ByteArray? =
         screenshotImpl()
 
-    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean): DriverScreenshot =
-        screenshotCheckedImpl(allowRedraw, drawGrid)
+    override suspend fun screenshotChecked(allowRedraw: Boolean, drawGrid: Boolean, maskSensitiveFields: Boolean): DriverScreenshot =
+        screenshotCheckedImpl(allowRedraw, drawGrid, maskSensitiveFields)
 
     internal var virtualDisplay: android.hardware.display.VirtualDisplay? = null
 
@@ -443,8 +443,8 @@ class WebViewDriver(
     override fun releaseVirtualScreen() =
         releaseVirtualScreenImpl()
 
-    override suspend fun screenshotVirtual(): DriverScreenshot =
-        screenshotVirtualImpl()
+    override suspend fun screenshotVirtual(maskSensitiveFields: Boolean, drawGrid: Boolean): DriverScreenshot =
+        screenshotVirtualImpl(maskSensitiveFields, drawGrid)
 
     override suspend fun screenshotFullPage(): DriverFullPageScreenshot =
         screenshotFullPageImpl()

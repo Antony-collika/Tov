@@ -52,6 +52,8 @@ fun normalizeWriteSubfolder(raw: String): String =
 
 private const val HISTORY_EDITING_ENABLED_KEY = "history_editing_enabled"
 
+val BROWSER_PREVIEW_INTERVALS = listOf(1, 2, 3, 5, 10, 30)
+
 class SettingsRepository(context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -234,6 +236,19 @@ class SettingsRepository(context: Context) {
             .putBoolean("browser_fab_on_left", onLeft)
             .putFloat("browser_fab_y_fraction", fraction)
             .apply()
+    }
+
+    private val _browserPreviewIntervalSeconds = MutableStateFlow(
+        plain.getInt("browser_preview_interval_seconds", 3)
+            .takeIf { it in BROWSER_PREVIEW_INTERVALS } ?: 3,
+    )
+    val browserPreviewIntervalSeconds: StateFlow<Int> =
+        _browserPreviewIntervalSeconds.asStateFlow()
+
+    fun setBrowserPreviewIntervalSeconds(seconds: Int) {
+        if (seconds !in BROWSER_PREVIEW_INTERVALS) return
+        _browserPreviewIntervalSeconds.value = seconds
+        plain.edit().putInt("browser_preview_interval_seconds", seconds).apply()
     }
 
     private val _autoNameConversations = MutableStateFlow(plain.getBoolean("auto_name_conversations", false))

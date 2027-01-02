@@ -56,6 +56,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.byokchat.container
+import com.example.byokchat.browser.browserPreviewCapture
 import com.example.byokchat.browser.stop
 import com.example.byokchat.chat.TurnNumbers
 import com.example.byokchat.chat.attachedFileNames
@@ -123,6 +124,64 @@ fun ChatScreen(
     val tailTurnId = remember(messages) { messages.maxByOrNull { it.seq }?.turnId }
     val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
+    val browserPreviewInterval by container.settings.browserPreviewIntervalSeconds.collectAsState()
+    val browserTaskActive by container.browserSession.taskActive.collectAsState()
+    val browserOwnership by container.browserSession.ownership.collectAsState()
+    val browserWaitingForUser by container.browserSession.waitingForUser.collectAsState()
+    val agentWorkingWeb = browserGlobeState(
+        taskActive = browserTaskActive,
+        ownership = browserOwnership,
+        waiting = browserWaitingForUser != null,
+        lastFinishedAt = null,
+        now = 0L,
+    ) == BrowserGlobeState.BROWSING
+    var browserPreview by remember(conversationId) {
+        mutableStateOf<BrowserPreviewState?>(null)
+    }
+    LaunchedEffect(tailTurnId) {
+        if (browserPreview != null && browserPreview?.turnId != tailTurnId) {
+            browserPreview = null
+        }
+    }
+    LaunchedEffect(generating, agentWorkingWeb, tailTurnId, browserPreviewInterval) {
+        val turnId = tailTurnId ?: return@LaunchedEffect
+        if (generating && agentWorkingWeb) {
+            while (true) {
+                val capture = runCatching {
+                    container.browserSession.browserPreviewCapture()
+                }.getOrNull()
+                if (capture != null) {
+                    browserPreview = BrowserPreviewState(
+                        turnId = turnId,
+                        bytes = capture.bytes,
+                        url = capture.url,
+                        progress = capture.progress,
+                        loading = capture.loading,
+                        done = false,
+                    )
+                }
+                kotlinx.coroutines.delay(browserPreviewInterval * 1000L)
+            }
+        } else if (!generating) {
+            val current = browserPreview
+            if (current != null && current.turnId == turnId && !current.done) {
+                val capture = runCatching {
+                    container.browserSession.browserPreviewCapture()
+                }.getOrNull()
+                browserPreview = if (capture != null) {
+                    current.copy(
+                        bytes = capture.bytes,
+                        url = capture.url,
+                        progress = capture.progress,
+                        loading = false,
+                        done = true,
+                    )
+                } else {
+                    current.copy(loading = false, done = true)
+                }
+            }
+        }
+    }
     val members by vm.members.collectAsState()
     val servingAgent by vm.servingAgent.collectAsState()
     val waitingDeliveries by vm.waitingDeliveries.collectAsState()
@@ -803,6 +862,22 @@ fun ChatScreen(
                                 showNewChat = m.status == "error" && m.turnId in retriedTurns,
                                 onNewChat = onNewChat,
                                 liveText = if (m.status == "streaming") liveText.value[m.id] else null,
+                                browserPreview = browserPreview
+                                    ?.takeIf {
+                                        it.turnId == tailTurnId &&
+                                            m.id == visible.firstOrNull { v ->
+                                                v.turnId == tailTurnId && v.role == "assistant"
+                                            }?.id
+                                    }
+                                    ?.let { preview ->
+                                        {
+                                            BrowserPreviewCard(
+                                                state = preview,
+                                                onExpand = onOpenBrowser,
+                                                onStop = vm::stop,
+                                            )
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -819,16 +894,6 @@ fun ChatScreen(
                     }
                 }
                 run {
-                    val browserTaskActive by container.browserSession.taskActive.collectAsState()
-                    val browserOwnership by container.browserSession.ownership.collectAsState()
-                    val browserWaitingForUser by container.browserSession.waitingForUser.collectAsState()
-                    val agentWorkingWeb = browserGlobeState(
-                        taskActive = browserTaskActive,
-                        ownership = browserOwnership,
-                        waiting = browserWaitingForUser != null,
-                        lastFinishedAt = null,
-                        now = 0L,
-                    ) == BrowserGlobeState.BROWSING
                     val fabSizePx = with(density) { 58.dp.toPx() }
                     val marginPx = with(density) { 14.dp.toPx() }
                     val maxXPx = (with(density) { maxWidth.toPx() } - fabSizePx - marginPx)

@@ -5,19 +5,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.byokchat.browser.AutoScreenshotAfterMotionPolicy
+import com.example.byokchat.data.BROWSER_PREVIEW_INTERVALS
 import com.example.byokchat.browser.BrowserSettings
 import androidx.compose.runtime.MutableState
 import androidx.compose.foundation.layout.ColumnScope
@@ -236,5 +241,44 @@ internal fun ColumnScope.BrowserAgentLogSettingsPage(
                 PermissionTokens.bodySmall,
             )
         }
+    }
+}
+
+
+@Composable
+internal fun ColumnScope.BrowserPreviewSettingsPage(
+    intervalSeconds: Int,
+    onSelect: (Int) -> Unit,
+) {
+    SectionTitle("Update preview every")
+    BrowserSettingsCard {
+        BROWSER_PREVIEW_INTERVALS.forEachIndexed { index, seconds ->
+            if (index > 0) SettingsRowDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable { onSelect(seconds) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = intervalSeconds == seconds,
+                    onClick = { onSelect(seconds) },
+                )
+                Text(
+                    if (seconds == 1) "1 second" else "$seconds seconds",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (intervalSeconds == seconds) {
+                        FontWeight.Bold
+                    } else {
+                        FontWeight.Normal
+                    },
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+        BrowserSettingsFootnote(
+            "Shorter intervals can make the agent's browsing less smooth.",
+        )
     }
 }
