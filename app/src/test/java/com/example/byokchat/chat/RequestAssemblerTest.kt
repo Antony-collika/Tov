@@ -521,14 +521,15 @@ class RequestAssemblerTest {
             systemPrompt = "Be helpful",
             rows = listOf(
                 row("u1", "t1", 1, "user", "Find something."),
-                row("a1", "t1", 2, "assistant", "Done — found 5 sources.").copy(sender = "review"),
+                row("m1", "t1", 2, "assistant", "Delegating."),
+                row("a1", "t1", 3, "assistant", "Done — found 5 sources.").copy(sender = "review"),
             ),
             toolDefs = emptyList(),
             budget = 100_000,
             nameForUid = ::noRename,
         )
         val sent = out.sentMessages
-        assertEquals(listOf("Find something."), sent.map { it.text })
+        assertEquals(listOf("Find something.", "Delegating."), sent.map { it.text })
         assertTrue(sent.none { it.text.contains("[Review]") })
     }
 }

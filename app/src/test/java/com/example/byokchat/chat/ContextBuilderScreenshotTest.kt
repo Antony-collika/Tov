@@ -109,9 +109,10 @@ class ContextBuilderScreenshotTest {
         )
         val rows = listOf(
             row("u1", "t1", 1, "user", "browse for me"),
-            row("sa", "t1", 2, "assistant", "", sender = "web-agent", toolCallsJson = calls),
+            row("ma", "t1", 2, "assistant", "Delegating."),
+            row("sa", "t1", 3, "assistant", "", sender = "web-agent", toolCallsJson = calls),
             row(
-                "sr", "t1", 3, "tool", "Screenshot taken and attached.",
+                "sr", "t1", 4, "tool", "Screenshot taken and attached.",
                 toolCallId = "sub-call", imagePaths = listOf("/img/sub.jpg"),
             ),
         )
