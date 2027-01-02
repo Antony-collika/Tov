@@ -2236,6 +2236,65 @@ class BrowserSessionTest {
     }
 
     @Test
+    fun `browser preview follows web task until user closes it`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun(
+            "sub:web:run-1", "chat-a",
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 3,
+        )
+        session.navigate("https://example.com")
+        val liveTab = session.liveBrowserTask.value!!.tabId
+        val working = session.browserPreviewTask.value!!
+        assertEquals("chat-a", working.conversationId)
+        assertEquals("sub:web:run-1", working.runKey)
+        assertEquals("Webby", working.agentName)
+        assertEquals(liveTab, working.tabId)
+        assertEquals(BrowserPreviewStatus.WORKING, working.status)
+
+        session.beginAgentRun(
+            "sub:web:run-1", "chat-a",
+            agentId = "web", agentName = "Webby",
+            turnId = "turn-1", turnNo = 3,
+        )
+        assertEquals("sub:web:run-1", session.browserPreviewTask.value!!.runKey)
+
+        session.endAgentRun("main:turn-2", AgentRunEnd.NORMAL)
+        assertEquals(
+            BrowserPreviewStatus.WORKING,
+            session.browserPreviewTask.value!!.status,
+        )
+        assertNotNull(session.liveBrowserTask.value)
+
+        session.endAgentRun("sub:web:run-1", AgentRunEnd.NORMAL)
+        assertNull(session.liveBrowserTask.value)
+        val done = session.browserPreviewTask.value!!
+        assertEquals(BrowserPreviewStatus.DONE, done.status)
+        assertEquals(liveTab, done.tabId)
+
+        session.closeBrowserPreview("sub:web:run-1")
+        assertNull(session.browserPreviewTask.value)
+    }
+
+    @Test
+    fun `stopping web task leaves stopped browser preview`() = runBlocking {
+        val session = newSession()
+        approveExample(session)
+        session.beginAgentRun(
+            "main:turn-1", "chat-a",
+            agentName = "Main", turnId = "turn-1", turnNo = 1,
+        )
+        session.navigate("https://example.com")
+        val liveTab = session.liveBrowserTask.value!!.tabId
+        session.stop()
+        assertNull(session.liveBrowserTask.value)
+        val stopped = session.browserPreviewTask.value!!
+        assertEquals(BrowserPreviewStatus.STOPPED, stopped.status)
+        assertEquals(liveTab, stopped.tabId)
+    }
+
+    @Test
     fun `direct order needs a live task and empty note queues nothing`() = runBlocking {
         val session = newSession()
         approveExample(session)

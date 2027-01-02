@@ -276,7 +276,6 @@ internal fun AssistantMessage(
     onReducedRetry: (() -> Unit)? = null,
     showNewChat: Boolean = false,
     onNewChat: (() -> Unit)? = null,
-    browserPreview: (@Composable () -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -364,7 +363,6 @@ internal fun AssistantMessage(
                     )
                 }
             }
-            browserPreview?.invoke()
             if (shownText.isNotEmpty()) {
                 if (!m.taskTitle.isNullOrBlank()) {
                     Text(

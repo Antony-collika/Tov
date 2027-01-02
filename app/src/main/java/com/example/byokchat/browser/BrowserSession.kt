@@ -406,6 +406,12 @@ class BrowserSession(
     val liveBrowserTask: StateFlow<LiveBrowserTask?> =
         _liveBrowserTask.asStateFlow()
 
+    internal val _browserPreviewTask =
+        MutableStateFlow<BrowserPreviewTask?>(null)
+
+    val browserPreviewTask: StateFlow<BrowserPreviewTask?> =
+        _browserPreviewTask.asStateFlow()
+
     val takeoverPauseFlow: StateFlow<TakeoverPause?> =
         _takeoverPause.asStateFlow()
 

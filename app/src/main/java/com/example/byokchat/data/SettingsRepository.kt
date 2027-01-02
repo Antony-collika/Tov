@@ -222,7 +222,8 @@ class SettingsRepository(context: Context) {
     val browserFabOnLeft: StateFlow<Boolean> = _browserFabOnLeft.asStateFlow()
 
     private val _browserFabYFraction = MutableStateFlow(
-        plain.getFloat("browser_fab_y_fraction", 1f).coerceIn(0f, 1f),
+        plain.getFloat("browser_fab_y_fraction", -1f)
+            .let { if (it < 0f) -1f else it.coerceIn(0f, 1f) },
     )
     val browserFabYFraction: StateFlow<Float> = _browserFabYFraction.asStateFlow()
 
@@ -233,6 +234,42 @@ class SettingsRepository(context: Context) {
         plain.edit()
             .putBoolean("browser_fab_on_left", onLeft)
             .putFloat("browser_fab_y_fraction", fraction)
+            .apply()
+    }
+
+    private val _browserPipOnLeft = MutableStateFlow(
+        plain.getBoolean("browser_pip_on_left", false),
+    )
+    val browserPipOnLeft: StateFlow<Boolean> = _browserPipOnLeft.asStateFlow()
+
+    private val _browserPipYFraction = MutableStateFlow(
+        plain.getFloat("browser_pip_y_fraction", 0f).coerceIn(0f, 1f),
+    )
+    val browserPipYFraction: StateFlow<Float> =
+        _browserPipYFraction.asStateFlow()
+
+    private val _browserPipWidthFraction = MutableStateFlow(
+        plain.getFloat("browser_pip_width_fraction", -1f)
+            .let { if (it < 0f) -1f else it.coerceIn(0.2f, 0.9f) },
+    )
+    val browserPipWidthFraction: StateFlow<Float> =
+        _browserPipWidthFraction.asStateFlow()
+
+    fun setBrowserPipPosition(onLeft: Boolean, yFraction: Float) {
+        val fraction = yFraction.coerceIn(0f, 1f)
+        _browserPipOnLeft.value = onLeft
+        _browserPipYFraction.value = fraction
+        plain.edit()
+            .putBoolean("browser_pip_on_left", onLeft)
+            .putFloat("browser_pip_y_fraction", fraction)
+            .apply()
+    }
+
+    fun setBrowserPipWidthFraction(widthFraction: Float) {
+        val fraction = widthFraction.coerceIn(0.2f, 0.9f)
+        _browserPipWidthFraction.value = fraction
+        plain.edit()
+            .putFloat("browser_pip_width_fraction", fraction)
             .apply()
     }
 

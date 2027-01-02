@@ -165,6 +165,22 @@ class AgentWebSessionPolicyTest {
                 previewHosted = true,
             ),
         )
+        assertTrue(
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
+                touchLocked = false,
+                parkedForPlayback = false,
+                previewHosted = true,
+                previewInteractive = true,
+            ),
+        )
+        assertFalse(
+            AgentWebSessionPolicy.shouldAllowKeyboardFocus(
+                touchLocked = true,
+                parkedForPlayback = false,
+                previewHosted = true,
+                previewInteractive = true,
+            ),
+        )
     }
 
     @Test

@@ -581,6 +581,7 @@ internal fun BrowserSession.toInfo(tab: TabState): TabInfo = with(tab) { TabInfo
 
 internal fun BrowserSession.updateTabsFlow() {
     syncLiveTaskTab()
+    syncBrowserPreviewFromTabs()
     _tabs.value = tabsMap.values.map { toInfo(it) }
     _activeTabId.value = viewedTabIdInternal
     _agentTabId.value = agentTabIdInternal

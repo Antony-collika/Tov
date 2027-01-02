@@ -29,7 +29,9 @@ object AgentWebSessionPolicy {
         touchLocked: Boolean,
         parkedForPlayback: Boolean,
         previewHosted: Boolean = false,
-    ): Boolean = !touchLocked && !parkedForPlayback && !previewHosted
+        previewInteractive: Boolean = false,
+    ): Boolean = !touchLocked && !parkedForPlayback &&
+        (!previewHosted || previewInteractive)
 
     fun isAgentUsingWebOnViewedTab(
         taskActive: Boolean,
