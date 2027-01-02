@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,14 +48,27 @@ import com.example.byokchat.ui.theme.TovColors
 import com.example.byokchat.ui.theme.TovShapes
 import kotlinx.coroutines.delay
 
+internal val BROWSER_PREVIEW_HEIGHT = 360.dp
+
+internal enum class BrowserPreviewStatus { WORKING, DONE, STOPPED }
+
 internal data class BrowserPreviewState(
     val turnId: String,
     val bytes: ByteArray,
     val url: String,
     val progress: Int,
     val loading: Boolean,
-    val done: Boolean,
+    val status: BrowserPreviewStatus,
 )
+
+internal fun browserPreviewTurnActive(
+    generating: Boolean,
+    subAgentsRunning: Boolean,
+    browserTaskActive: Boolean,
+): Boolean = generating || subAgentsRunning || browserTaskActive
+
+internal fun browserPreviewFinalStatus(stopRequested: Boolean): BrowserPreviewStatus =
+    if (stopRequested) BrowserPreviewStatus.STOPPED else BrowserPreviewStatus.DONE
 
 @Composable
 internal fun BrowserPreviewCard(
@@ -68,8 +81,8 @@ internal fun BrowserPreviewCard(
         BitmapFactory.decodeByteArray(state.bytes, 0, state.bytes.size)
     }
     var tick by remember { mutableIntStateOf(AgentStatus.tickAt(System.currentTimeMillis())) }
-    LaunchedEffect(state.done) {
-        while (!state.done) {
+    LaunchedEffect(state.status) {
+        while (state.status == BrowserPreviewStatus.WORKING) {
             delay(AgentStatus.ROTATION_MS)
             tick = AgentStatus.tickAt(System.currentTimeMillis())
         }
@@ -78,9 +91,9 @@ internal fun BrowserPreviewCard(
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant),
         shape = TovShapes.large,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(BROWSER_PREVIEW_HEIGHT),
     ) {
-        Column {
+        Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -101,8 +114,8 @@ internal fun BrowserPreviewCard(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-                if (state.done) {
-                    Row(
+                when (state.status) {
+                    BrowserPreviewStatus.DONE -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -117,8 +130,22 @@ internal fun BrowserPreviewCard(
                             color = TovColors.SemanticSuccess,
                         )
                     }
-                } else {
-                    Row(
+                    BrowserPreviewStatus.STOPPED -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            Modifier.size(8.dp).clip(CircleShape)
+                                .background(TovColors.SemanticError),
+                        )
+                        Text(
+                            "Stopped",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TovColors.SemanticError,
+                        )
+                    }
+                    BrowserPreviewStatus.WORKING -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -145,7 +172,7 @@ internal fun BrowserPreviewCard(
                     )
                 }
             }
-            if (!state.done && state.loading && state.progress in 1..99) {
+            if (state.status == BrowserPreviewStatus.WORKING && state.loading && state.progress in 1..99) {
                 LinearProgressIndicator(
                     progress = { state.progress / 100f },
                     modifier = Modifier.fillMaxWidth().height(3.dp),
@@ -161,11 +188,11 @@ internal fun BrowserPreviewCard(
                     contentDescription = "Browser preview",
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             } else {
                 Box(
-                    Modifier.fillMaxWidth().height(180.dp)
+                    Modifier.fillMaxWidth().weight(1f)
                         .background(colors.surfaceContainerLow),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -173,18 +200,35 @@ internal fun BrowserPreviewCard(
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
-            if (state.done) {
-                Text(
-                    "Done — tap expand to open this page in the browser",
-                    fontSize = 13.sp,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                )
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 14.dp, top = 6.dp, bottom = 6.dp),
+            when (state.status) {
+                BrowserPreviewStatus.DONE -> Box(
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        "Done — tap expand to open this page in the browser",
+                        fontSize = 13.sp,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BrowserPreviewStatus.STOPPED -> Box(
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        "Stopped — tap expand to open this page in the browser",
+                        fontSize = 13.sp,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BrowserPreviewStatus.WORKING -> Row(
+                    Modifier.fillMaxWidth().height(52.dp).padding(start = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {

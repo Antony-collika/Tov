@@ -109,6 +109,10 @@ class ChatViewModel(private val app: AppContainer, val conversationId: String) :
         app.engine.activeConversations.map { conversationId in it }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val subAgentsRunning: StateFlow<Boolean> =
+        app.subRunner.activeSubs.map { subs -> subs.keys.any { it.conversationId == conversationId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val team: StateFlow<com.example.byokchat.chat.SubAgentTeam> = app.agentStore.team
 
     private val _servingAgentId = MutableStateFlow<String?>(null)

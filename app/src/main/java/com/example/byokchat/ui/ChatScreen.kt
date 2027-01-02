@@ -16,7 +16,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -124,6 +128,7 @@ fun ChatScreen(
     val tailTurnId = remember(messages) { messages.maxByOrNull { it.seq }?.turnId }
     val messagesLoaded by vm.messagesLoaded.collectAsState()
     val generating by vm.generating.collectAsState()
+    val subAgentsRunning by vm.subAgentsRunning.collectAsState()
     val browserPreviewInterval by container.settings.browserPreviewIntervalSeconds.collectAsState()
     val browserTaskActive by container.browserSession.taskActive.collectAsState()
     val browserOwnership by container.browserSession.ownership.collectAsState()
@@ -135,36 +140,90 @@ fun ChatScreen(
         lastFinishedAt = null,
         now = 0L,
     ) == BrowserGlobeState.BROWSING
+    val density = LocalDensity.current
+    val imeBottomPxState = rememberUpdatedState(WindowInsets.ime.getBottom(density))
+    val latestUserTurnId = remember(messages) {
+        messages.filter { it.role == "user" }.maxByOrNull { it.seq }?.turnId
+    }
     var browserPreview by remember(conversationId) {
         mutableStateOf<BrowserPreviewState?>(null)
     }
-    LaunchedEffect(tailTurnId) {
-        if (browserPreview != null && browserPreview?.turnId != tailTurnId) {
+    var previewPinned by remember(conversationId) { mutableStateOf(false) }
+    var previewPinImePx by remember(conversationId) { mutableIntStateOf(0) }
+    var previewStopRequestedTurnId by remember(conversationId) {
+        mutableStateOf<String?>(null)
+    }
+    var previewPlaceholderWindowY by remember(conversationId) {
+        mutableFloatStateOf(Float.NaN)
+    }
+    var previewListWindowY by remember(conversationId) {
+        mutableFloatStateOf(Float.NaN)
+    }
+    val previewPinTopPx = with(density) { 12.dp.toPx() } -
+        (imeBottomPxState.value - previewPinImePx)
+    val previewPinTopPxState = rememberUpdatedState(previewPinTopPx)
+    val previewTurnActive = browserPreviewTurnActive(
+        generating = generating,
+        subAgentsRunning = subAgentsRunning,
+        browserTaskActive = browserTaskActive,
+    )
+    fun stopPreview() {
+        val current = browserPreview
+        if (current != null && current.status == BrowserPreviewStatus.WORKING) {
+            previewStopRequestedTurnId = current.turnId
+        } else if (current == null && agentWorkingWeb) {
+            previewStopRequestedTurnId = latestUserTurnId ?: tailTurnId
+        }
+        vm.stop()
+    }
+    LaunchedEffect(latestUserTurnId) {
+        val current = browserPreview
+        if (current != null && latestUserTurnId != null && current.turnId != latestUserTurnId) {
             browserPreview = null
+            previewPinned = false
+            previewStopRequestedTurnId = null
         }
     }
-    LaunchedEffect(generating, agentWorkingWeb, tailTurnId, browserPreviewInterval) {
-        val turnId = tailTurnId ?: return@LaunchedEffect
-        if (generating && agentWorkingWeb) {
+    LaunchedEffect(
+        previewTurnActive,
+        agentWorkingWeb,
+        tailTurnId,
+        latestUserTurnId,
+        browserPreviewInterval,
+        previewStopRequestedTurnId,
+    ) {
+        if (previewTurnActive && agentWorkingWeb) {
             while (true) {
                 val capture = runCatching {
                     container.browserSession.browserPreviewCapture()
                 }.getOrNull()
                 if (capture != null) {
-                    browserPreview = BrowserPreviewState(
-                        turnId = turnId,
-                        bytes = capture.bytes,
-                        url = capture.url,
-                        progress = capture.progress,
-                        loading = capture.loading,
-                        done = false,
-                    )
+                    val current = browserPreview
+                    val turnId = current?.turnId ?: latestUserTurnId ?: tailTurnId
+                    if (turnId != null) {
+                        if (current == null || current.status != BrowserPreviewStatus.WORKING) {
+                            previewPinned = true
+                            previewPinImePx = imeBottomPxState.value
+                            if (current != null) previewStopRequestedTurnId = null
+                        }
+                        browserPreview = BrowserPreviewState(
+                            turnId = turnId,
+                            bytes = capture.bytes,
+                            url = capture.url,
+                            progress = capture.progress,
+                            loading = capture.loading,
+                            status = BrowserPreviewStatus.WORKING,
+                        )
+                    }
                 }
                 kotlinx.coroutines.delay(browserPreviewInterval * 1000L)
             }
-        } else if (!generating) {
+        } else if (!previewTurnActive) {
             val current = browserPreview
-            if (current != null && current.turnId == turnId && !current.done) {
+            if (current != null && current.status == BrowserPreviewStatus.WORKING) {
+                val finalStatus = browserPreviewFinalStatus(
+                    stopRequested = previewStopRequestedTurnId == current.turnId,
+                )
                 val capture = runCatching {
                     container.browserSession.browserPreviewCapture()
                 }.getOrNull()
@@ -174,10 +233,10 @@ fun ChatScreen(
                         url = capture.url,
                         progress = capture.progress,
                         loading = false,
-                        done = true,
+                        status = finalStatus,
                     )
                 } else {
-                    current.copy(loading = false, done = true)
+                    current.copy(loading = false, status = finalStatus)
                 }
             }
         }
@@ -198,7 +257,6 @@ fun ChatScreen(
     val toolPrefs by container.toolPrefs.prefs.collectAsState()
     val metadata by container.settings.metadata.collectAsState()
     val theme by container.settings.themeMode.collectAsState()
-    val density = LocalDensity.current
     val windowSizePx = actualWindowSizePx()
     val screenHeightPx = windowSizePx.height
     val screenWidthPx = windowSizePx.width
@@ -440,7 +498,30 @@ fun ChatScreen(
     LaunchedEffect(newestId) { if (followNewest && newestId != null) listState.animateScrollToItem(0) }
     LaunchedEffect(generating) { if (!generating) followNewest = false }
     LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) followNewest = false }
+        listState.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                followNewest = false
+                if (previewPinned) {
+                    previewPinned = false
+                    val delta = previewListWindowY + previewPinTopPxState.value -
+                        previewPlaceholderWindowY
+                    if (delta.isFinite() && delta != 0f) {
+                        scope.launch { runCatching { listState.scrollBy(delta) } }
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(previewPinned, browserPreview?.turnId) {
+        if (previewPinned && browserPreview != null) {
+            followNewest = false
+            withFrameNanos { }
+            val delta = previewListWindowY + previewPinTopPxState.value -
+                previewPlaceholderWindowY
+            if (delta.isFinite() && delta != 0f) {
+                runCatching { listState.scrollBy(delta) }
+            }
+        }
     }
 
     val provider = providers.firstOrNull { it.id == currentProviderId }
@@ -473,7 +554,7 @@ fun ChatScreen(
                     askNotificationPermissionOnce()
                     vm.send()
                 },
-                onStop = vm::stop,
+                onStop = { stopPreview() },
                 onPickGallery = { pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 subAgents = members.filter { it.isAgent && it.enabled },
                 onOpenMembers = onOpenMembers,
@@ -770,7 +851,10 @@ fun ChatScreen(
                     }
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().clipToBounds()
+                    .onGloballyPositioned { previewListWindowY = it.positionInWindow().y },
+            ) {
                 EmptyStateBlock(
                     visible = visible.isEmpty() && messagesLoaded,
                     hasTopArt = topArt != null,
@@ -864,24 +948,48 @@ fun ChatScreen(
                                 liveText = if (m.status == "streaming") liveText.value[m.id] else null,
                                 browserPreview = browserPreview
                                     ?.takeIf {
-                                        it.turnId == tailTurnId &&
-                                            m.id == visible.firstOrNull { v ->
-                                                v.turnId == tailTurnId && v.role == "assistant"
-                                            }?.id
+                                        m.id == visible.firstOrNull { v ->
+                                            v.role == "assistant"
+                                        }?.id
                                     }
                                     ?.let { preview ->
                                         {
-                                            BrowserPreviewCard(
-                                                state = preview,
-                                                onExpand = onOpenBrowser,
-                                                onStop = vm::stop,
-                                            )
+                                            if (previewPinned) {
+                                                Box(
+                                                    Modifier.fillMaxWidth()
+                                                        .height(BROWSER_PREVIEW_HEIGHT)
+                                                        .onGloballyPositioned {
+                                                            previewPlaceholderWindowY =
+                                                                it.positionInWindow().y
+                                                        },
+                                                )
+                                            } else {
+                                                BrowserPreviewCard(
+                                                    state = preview,
+                                                    onExpand = onOpenBrowser,
+                                                    onStop = { stopPreview() },
+                                                )
+                                            }
                                         }
                                     },
                                 )
                             }
                         }
                       }
+                    }
+                }
+                browserPreview?.takeIf { previewPinned }?.let { preview ->
+                    Box(
+                        Modifier.align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .offset { IntOffset(0, previewPinTopPx.roundToInt()) },
+                    ) {
+                        BrowserPreviewCard(
+                            state = preview,
+                            onExpand = onOpenBrowser,
+                            onStop = { stopPreview() },
+                        )
                     }
                 }
                 if (showScrollDown) {
