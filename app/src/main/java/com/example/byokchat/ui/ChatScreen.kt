@@ -501,7 +501,7 @@ fun ChatScreen(
                                 androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_new_chat),
                                 contentDescription = "New chat",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(23.dp),
                             )
                         }
                         Box {
@@ -835,10 +835,16 @@ fun ChatScreen(
                         .coerceAtLeast(marginPx)
                     val maxYPx = (with(density) { maxHeight.toPx() } - fabSizePx - marginPx)
                         .coerceAtLeast(marginPx)
+                    val savedFabOnLeft by container.settings.browserFabOnLeft.collectAsState()
+                    val savedFabYFraction by container.settings.browserFabYFraction.collectAsState()
+                    val savedFabOffset = Offset(
+                        if (savedFabOnLeft) marginPx else maxXPx,
+                        marginPx + savedFabYFraction * (maxYPx - marginPx),
+                    )
                     var fabOffset by remember { mutableStateOf<Offset?>(null) }
                     val currentFabOffset = fabOffset?.let {
                         Offset(it.x.coerceIn(marginPx, maxXPx), it.y.coerceIn(marginPx, maxYPx))
-                    } ?: Offset(maxXPx, maxYPx)
+                    } ?: savedFabOffset
                     BrowserChatFab(
                         agentWorkingWeb = agentWorkingWeb,
                         onClick = onOpenBrowser,
@@ -851,23 +857,25 @@ fun ChatScreen(
                             }
                             .pointerInput(maxXPx, maxYPx) {
                                 fun snapToEdge() {
-                                    val endOffset = fabOffset ?: Offset(maxXPx, maxYPx)
-                                    val snappedX = if (
-                                        endOffset.x + fabSizePx / 2f <
+                                    val endOffset = fabOffset ?: savedFabOffset
+                                    val onLeft = endOffset.x + fabSizePx / 2f <
                                         (maxXPx + fabSizePx) / 2f
-                                    ) {
-                                        marginPx
+                                    val snappedX = if (onLeft) marginPx else maxXPx
+                                    val snappedY = endOffset.y.coerceIn(marginPx, maxYPx)
+                                    fabOffset = Offset(snappedX, snappedY)
+                                    val yFraction = if (maxYPx > marginPx) {
+                                        (snappedY - marginPx) / (maxYPx - marginPx)
                                     } else {
-                                        maxXPx
+                                        1f
                                     }
-                                    fabOffset = Offset(snappedX, endOffset.y)
+                                    container.settings.setBrowserFabPosition(onLeft, yFraction)
                                 }
                                 detectDragGestures(
                                     onDragEnd = { snapToEdge() },
                                     onDragCancel = { snapToEdge() },
                                 ) { change, drag ->
                                     change.consume()
-                                    val baseOffset = fabOffset ?: Offset(maxXPx, maxYPx)
+                                    val baseOffset = fabOffset ?: savedFabOffset
                                     fabOffset = Offset(
                                         (baseOffset.x + drag.x).coerceIn(marginPx, maxXPx),
                                         (baseOffset.y + drag.y).coerceIn(marginPx, maxYPx),

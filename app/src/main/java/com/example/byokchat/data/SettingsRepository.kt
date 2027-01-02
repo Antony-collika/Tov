@@ -218,6 +218,24 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    private val _browserFabOnLeft = MutableStateFlow(plain.getBoolean("browser_fab_on_left", false))
+    val browserFabOnLeft: StateFlow<Boolean> = _browserFabOnLeft.asStateFlow()
+
+    private val _browserFabYFraction = MutableStateFlow(
+        plain.getFloat("browser_fab_y_fraction", 1f).coerceIn(0f, 1f),
+    )
+    val browserFabYFraction: StateFlow<Float> = _browserFabYFraction.asStateFlow()
+
+    fun setBrowserFabPosition(onLeft: Boolean, yFraction: Float) {
+        val fraction = yFraction.coerceIn(0f, 1f)
+        _browserFabOnLeft.value = onLeft
+        _browserFabYFraction.value = fraction
+        plain.edit()
+            .putBoolean("browser_fab_on_left", onLeft)
+            .putFloat("browser_fab_y_fraction", fraction)
+            .apply()
+    }
+
     private val _autoNameConversations = MutableStateFlow(plain.getBoolean("auto_name_conversations", false))
     val autoNameConversations: StateFlow<Boolean> = _autoNameConversations.asStateFlow()
 

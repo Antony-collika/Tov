@@ -436,7 +436,7 @@ fun ConversationDrawerContent(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_new_chat), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(androidx.compose.ui.res.painterResource(com.example.byokchat.R.drawable.ic_new_chat), contentDescription = null, modifier = Modifier.size(23.dp))
                     Text(
                         "New Chat",
                         fontSize = 15.sp,
